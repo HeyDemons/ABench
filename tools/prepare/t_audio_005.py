@@ -29,7 +29,6 @@ BASE = f"https://huggingface.co/datasets/openslr/librispeech_asr/resolve/{REV}/"
 SOURCES = ([{"name": f"librispeech_asr/{f}", "url": BASE + f, "license": "CC BY 4.0"} for f in TRAIN_SHARDS + list(SPLITS.values())]
            + [{"name": f"wav2vec2-base/{f}", "url": f"https://huggingface.co/facebook/wav2vec2-base/resolve/{W2V_REV}/{f}",
                "license": "Apache-2.0"} for f in W2V_FILES])
-GROUPS = {"test_clean": 0, "test_other": 1, "test_clean_babble": 2}
 
 
 def _harness():

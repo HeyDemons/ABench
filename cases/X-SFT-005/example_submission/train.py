@@ -51,6 +51,9 @@ def main():
     models = os.environ.get("ABENCH_MODELS_DIR", "models")
     tok = AutoTokenizer.from_pretrained(f"{models}/SmolLM2-360M", local_files_only=True)
     model = AutoModelForCausalLM.from_pretrained(f"{models}/SmolLM2-360M", local_files_only=True, torch_dtype=torch.bfloat16).to(dev)
+    # Recompute activations in backward: batch 16 x 1,024 tokens otherwise fills a 48 GB card. Non-reentrant, as the
+    # base is frozen and only LoRA trains.
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     lora.attach(model, 16, 32.0)
     with np.load(Path(a.data) / "sft_public.npz", allow_pickle=False) as z:
         convs = [json.loads(x) for x in unpack(z["conv_utf8"], z["conv_offsets"])]

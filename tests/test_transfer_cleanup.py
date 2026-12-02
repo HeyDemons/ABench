@@ -92,6 +92,17 @@ class CleanupEvidenceTest(unittest.TestCase):
         self.assertEqual(record['cleanup']['remaining']['containers'], [])
         self.assertIn(name, record['cleanup']['removed']['containers'])
 
+    def test_create_waits_out_a_writeback_stall_other_commands_keep_their_limit(self):
+        import runtime.transport as transport
+        docker = Docker()
+        done = SimpleNamespace(returncode=0, stdout='cid\n', stderr='')
+        with unittest.mock.patch('runtime.transport.subprocess.run', return_value=done) as run:
+            self.assertEqual(docker.create('image', ['true'], 'owned-run'), 'cid')
+            docker.start('cid')
+        self.assertEqual(transport.CREATE_TIMEOUT, 600)
+        self.assertEqual([call.kwargs['timeout'] for call in run.call_args_list], [600, 120])
+        self.assertEqual(docker.pending_containers, [])
+
     def test_refused_create_leaves_nothing_pending(self):
         docker = Docker()
         docker.run = Mock(side_effect=DockerError('docker create failed: No such image: missing'))
@@ -248,7 +259,7 @@ class CleanupShieldTest(unittest.TestCase):
     def setUp(self):
         self.received = []
         self.previous = {sig: signal.signal(sig, lambda number, frame: self.received.append(number))
-                         for sig in (signal.SIGINT, signal.SIGTERM)}
+                         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
 
     def tearDown(self):
         for sig, handler in self.previous.items():
@@ -288,6 +299,28 @@ class CleanupShieldTest(unittest.TestCase):
                     cleaned.append(True)
         self.assertEqual(cleaned, [True])
         self.assertIs(signal.getsignal(signal.SIGTERM), collector)
+
+    def test_a_hangup_is_held_by_cleanup_and_stops_a_judge_or_recovery_unless_nohup_ignores_it(self):
+        with shielded():
+            os.kill(os.getpid(), signal.SIGHUP)                    # a lost terminal mid-removal
+            self.assertEqual(self.received, [])
+        self.assertEqual(self.received, [signal.SIGHUP])          # delivered after the cleanup
+        collector, cleaned = signal.getsignal(signal.SIGHUP), []
+        with self.assertRaises(KeyboardInterrupt):                # abench judge, abench recover, oj_eval.py
+            with sigterm_interrupts():
+                try:
+                    os.kill(os.getpid(), signal.SIGHUP)
+                    time.sleep(5)
+                finally:
+                    cleaned.append(True)
+        self.assertEqual(cleaned, [True])
+        self.assertIs(signal.getsignal(signal.SIGHUP), collector)
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)               # started under nohup
+        with sigterm_interrupts(), shielded():
+            os.kill(os.getpid(), signal.SIGHUP)
+            time.sleep(.1)
+        self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+        self.assertEqual(self.received, [signal.SIGHUP])
 
 
 class SharedJudgeInputTest(unittest.TestCase):

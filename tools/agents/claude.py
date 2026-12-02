@@ -17,6 +17,11 @@ class Claude(Agent):
     cli_version_suffix = " (Claude Code)"
     settings = {"skipWebFetchPreflight": True, "permissions": {"deny": list(disabled_tools)}}
 
+    def run_settings(self, args):
+        """settings.json of this launch: without the deny list when the run turns provider-side tools on."""
+        blocked = self.blocked_tools(args)
+        return {"skipWebFetchPreflight": True, **({"permissions": {"deny": list(blocked)}} if blocked else {})}
+
     def version_probe(self, args):
         return Launch([getattr(args, "claude_bin", "claude"), "--version"], self.environment(None))
 
@@ -57,9 +62,11 @@ class Claude(Agent):
             cmd += ["--permission-mode", "bypassPermissions", "--dangerously-skip-permissions"]
         else:
             cmd += ["--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Write,Edit,Glob,Grep"]
-        cmd += ["--disallowedTools", ",".join(self.disabled_tools)]
+        blocked = self.blocked_tools(args)
+        if blocked:
+            cmd += ["--disallowedTools", ",".join(blocked)]
         cmd += ["--add-dir", str(paths["workspace"]), "--add-dir", str(paths["view"])]
-        return Launch(cmd, env, prompt.encode(), {".claude/settings.json": json.dumps(self.settings, indent=2) + "\n"})
+        return Launch(cmd, env, prompt.encode(), {".claude/settings.json": json.dumps(self.run_settings(args), indent=2) + "\n"})
 
     def summarize(self, raw, stderr=b""):
         from sandbox_runner import summarize_stream

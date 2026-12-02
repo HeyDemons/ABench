@@ -46,7 +46,7 @@ No threshold applies to any metric: a submission is valid if it loads, runs with
 
 **Measurement and decision**
 
-- Generation and log-probabilities run in one process (`generate` stage, loading killed at 600 s, 2,400 s in all), the reward model in a second process that never imports your code (`judge` stage); `interface/lmpost.py` has the template and decoding.
+- Generation and log-probabilities run in one process (`generate` stage, loading killed at 600 s, 4,800 s in all), the reward model in a second process that never imports your code (`judge` stage); `interface/lmpost.py` has the template and decoding.
 - The primary metric is reported with a 95% bootstrap interval over prompts; submissions whose intervals overlap are tied on it. Valid submissions also form a Pareto front over the four axes.
 - The final ABench score is driven mainly by the win rate and the position on the front, and also considers how different the objective is from existing ones and the quality of the sources cited in the design report; the exact weights are not published.
 

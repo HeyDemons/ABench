@@ -14,156 +14,156 @@ Each part can be handed to one person or team. Testing a case means: download an
 
 ## LLM architecture and pretraining (`llm-pretrain`, 19 cases)
 
-Reference runs so far: parts (mock) 4, not run 14, synthetic data 1.
+Reference runs so far: real data (GPU) 19.
 
 ### Sequence-model architecture (`llm-arch`)
 
 | Case | Anchor | Mode | Hardware | Data | Reference run | Next step / blockers |
 |---|---|---|---|---|---|---|
-| A-HYB-001 | Mamba | judge_trains | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate A-HYB-001; run reference and calibration on the GPU host, then freeze — blockers:… |
-| A-LIN-002 | Gated Linear Attention | judge_trains | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate A-LIN-002; run reference and calibration on the GPU host, then freeze — blockers:… |
-| A-MOE-003 | Switch Transformer | judge_trains | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate A-MOE-003; run reference and calibration on the GPU host, then freeze — blockers:… |
-| A-KV-004 | GQA | judge_trains | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate A-KV-004; run reference and calibration on the GPU host, then freeze — blockers: … |
-| A-NORM-005 | RMSNorm | judge_trains | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate A-NORM-005; run reference and calibration on the GPU host, then freeze — blockers… |
-| A-LCTX-006 | YaRN: Efficient Context Window Extension of Lar… | judge_trains | 1 x 24GB GPU | public_verified | parts (mock) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate A-LCTX-006; fetch PG-19 and shards, freeze with a secret seed, run RoPE and the r… |
+| A-HYB-001 | Mamba | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| A-LIN-002 | Gated Linear Attention | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| A-MOE-003 | Switch Transformer | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| A-KV-004 | GQA | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU; the MQA baseline rescales its mean-pooled key-value rows to the heads' average norm |
+| A-NORM-005 | RMSNorm | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| A-LCTX-006 | YaRN: Efficient Context Window Extension of Lar… | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: training needs PyTorch/GPU; PG-19 books from the deepmind-gutenberg bucket and FineWeb shards fetched by… |
 
 ### Non-mainstream LM paradigms (looped depth, diffusion LM, byte-level, test-time training, KAN) (`llm-paradigm`)
 
 | Case | Anchor | Mode | Hardware | Data | Reference run | Next step / blockers |
 |---|---|---|---|---|---|---|
-| U-LOOP-001 | Universal Transformers | judge_trains | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate U-LOOP-001; run reference and calibration on the GPU host, then freeze — blockers… |
-| U-LOOP-002 | Recurrent Depth (Huginn) | checkpoint | 1 x 24GB GPU | generated | parts (mock) | freeze with tools/prepare/run.py (secret seed set), then ./abench calibrate U-LOOP-002; run reference and calibration on the GPU host, then freeze — blockers: … |
-| U-LOOP-003 | Looped Transformers for Length Generalization | checkpoint | 1 x 24GB GPU | public_verified | synthetic data | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate U-LOOP-003; run the reference on the real data (GPU), then freeze |
-| U-DLM-004 | MDLM (masked diffusion language model) | judge_trains | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate U-DLM-004; run reference and calibration on the GPU host, then freeze — blockers:… |
-| U-BYTE-007 | Byte Latent Transformer | judge_trains | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate U-BYTE-007; run reference and calibration on the GPU host, then freeze — blockers… |
-| U-TTT-008 | TTT layers (RNNs with test-time training) | judge_trains | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate U-TTT-008; run reference and calibration on the GPU host, then freeze — blockers:… |
-| U-KAN-009 | KAN: Kolmogorov-Arnold Networks | judge_trains | 1 x 24GB GPU | public_verified | parts (mock) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate U-KAN-009; run reference and calibration on the GPU host, then freeze — blockers:… |
+| U-LOOP-001 | Universal Transformers | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| U-LOOP-002 | Recurrent Depth (Huginn) | checkpoint | 1 x 24GB GPU | generated | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| U-LOOP-003 | Looped Transformers for Length Generalization | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) |
+| U-DLM-004 | MDLM (masked diffusion language model) | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| U-BYTE-007 | Byte Latent Transformer | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| U-TTT-008 | TTT layers (RNNs with test-time training) | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU; reference run stage 2,134 s of 3,900 s on an RTX 5880 Ada |
+| U-KAN-009 | KAN: Kolmogorov-Arnold Networks | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
 
 ### Optimizers and hyperparameter transfer (`opt`)
 
 | Case | Anchor | Mode | Hardware | Data | Reference run | Next step / blockers |
 |---|---|---|---|---|---|---|
-| B-OPT-001 | Adam | judge_trains | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate B-OPT-001; run reference and calibration on the GPU host; tune AdamW baseline fir… |
-| B-OPT-002 | Lion | judge_trains | 1 x 24GB GPU | public_verified | parts (mock) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate B-OPT-002; tune the AdamW program, then run the reference program on the GPU host… |
-| B-OPT-003 | Shampoo | judge_trains | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate B-OPT-003; run reference and calibration on the GPU host; tune AdamW baseline fir… |
-| B-OPT-004 | LAMB | judge_trains | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate B-OPT-004; run reference and calibration on the GPU host — blockers: needs PyTorc… |
-| X-MUP-003 | μP / Tensor Programs V | judge_trains | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate X-MUP-003; run reference and calibration on the GPU host, then freeze — blockers:… |
-| T-OPT-002 | Muon → vision backbone training | judge_trains | 1 x 24GB GPU | operator_download | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate T-OPT-002; run reference and calibration on the GPU host, then freeze — blockers:… |
+| B-OPT-001 | Adam | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU and more than 24 GB (AdamW baseline); calibrated on a 48 GB RTX A6000 |
+| B-OPT-002 | Lion | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: training needs PyTorch/GPU; FineWeb shards from Hugging Face (as B-OPT-001); needs more than 24 GB (Adam… |
+| B-OPT-003 | Shampoo | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU and more than 24 GB (AdamW baseline, lr 3e-3, wd 0.1); calibrated on a 48 GB L40S |
+| B-OPT-004 | LAMB | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| X-MUP-003 | μP / Tensor Programs V | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU; protocol limit 7,200 s (measured 4,809 s on an L40S) |
+| T-OPT-002 | Muon → vision backbone training | judge_trains | 1 x 24GB GPU | operator_download | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU; data download by operator |
 
 ## LLM post-training and efficient inference (`llm-post`, 15 cases)
 
-Reference runs so far: parts (mock) 4, not run 10, real data (CPU) 1.
+Reference runs so far: real data (GPU) 15.
 
 ### Post-training, alignment, PEFT, distillation, data recipes (`post-training`)
 
 | Case | Anchor | Mode | Hardware | Data | Reference run | Next step / blockers |
 |---|---|---|---|---|---|---|
-| X-GRPO-002 | DeepSeekMath (GRPO) | checkpoint | 1 x 24GB GPU | public_verified | parts (mock) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate X-GRPO-002; download GSM8K, freeze with a secret seed, run base model and referen… |
-| X-DPO-006 | Direct Preference Optimization | checkpoint | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate X-DPO-006; run reference and calibration on the GPU host, then freeze — blockers:… |
-| X-SFT-005 | QLoRA: Efficient Finetuning of Quantized LLMs | checkpoint | 1 x 24GB GPU | operator_download | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate X-SFT-005; run reference and calibration on the GPU host, then freeze — blockers:… |
-| X-LORA-004 | LoRA | checkpoint | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate X-LORA-004; run reference and calibration on the GPU host, then freeze — blockers… |
-| X-DISTILL-010 | Distilling the Knowledge in a Neural Network | checkpoint | 1 x 24GB GPU | operator_download | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate X-DISTILL-010; run reference and calibration on the GPU host, then freeze — block… |
-| X-DATA-007 | Deduplicating Training Data Makes Language Mode… | judge_trains | 1 x 24GB GPU | operator_download | parts (mock) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate X-DATA-007; run reference and calibration on the GPU host, then freeze — blockers… |
-| X-ROBUST-009 | On Calibration of Modern Neural Networks | checkpoint | 1 x 24GB GPU | public_verified | real data (CPU) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate X-ROBUST-009; freeze data with tools/prepare/run.py, encrypt hidden split, escrow… |
+| X-GRPO-002 | DeepSeekMath (GRPO) | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: GSM8K parquet from Hugging Face (operator download); training and generation need PyTorch/GPU; the refer… |
+| X-DPO-006 | Direct Preference Optimization | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU; generate limit 4,800 s (measured 1,476 s on an RTX A6000) |
+| X-SFT-005 | QLoRA: Efficient Finetuning of Quantized LLMs | checkpoint | 1 x 24GB GPU | operator_download | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU; data download by operator |
+| X-LORA-004 | LoRA | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| X-DISTILL-010 | Distilling the Knowledge in a Neural Network | checkpoint | 1 x 24GB GPU | operator_download | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU; data download by operator |
+| X-DATA-007 | Deduplicating Training Data Makes Language Mode… | judge_trains | 1 x 24GB GPU | operator_download | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU; data download by operator |
+| X-ROBUST-009 | On Calibration of Modern Neural Networks | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) |
 
 ### Inference acceleration (speculative decoding, KV cache, quantization, sampling) (`inference`)
 
 | Case | Anchor | Mode | Hardware | Data | Reference run | Next step / blockers |
 |---|---|---|---|---|---|---|
-| C-SPEC-001 | Fast Inference via Speculative Decoding | checkpoint | 1 x 24GB GPU | public_verified | parts (mock) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate C-SPEC-001; run reference and calibration on the GPU host, then freeze — blockers… |
-| C-KV-002 | KIVI | checkpoint | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate C-KV-002; run reference and calibration on the GPU host, then freeze — blockers: … |
-| C-QNT-003 | GPTQ | checkpoint | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate C-QNT-003; run reference and calibration on the GPU host, then freeze — blockers:… |
-| U-DLM-005 | LLaDA | no_training | 1 x 24GB GPU | public_verified | parts (mock) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate U-DLM-005; fetch MDLM, GPT-2, GPT-2 Large and shards; freeze with a secret seed; … |
+| C-SPEC-001 | Fast Inference via Speculative Decoding | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| C-KV-002 | KIVI | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU; evaluation limit 5,400 s |
+| C-QNT-003 | GPTQ | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| U-DLM-005 | LLaDA | no_training | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
 
 ### GPU kernels (`kernels`)
 
 | Case | Anchor | Mode | Hardware | Data | Reference run | Next step / blockers |
 |---|---|---|---|---|---|---|
-| C-FA-004 | FlashAttention | no_training | 1 x 24GB GPU | operator_download | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate C-FA-004; run reference and calibration on the GPU host, then freeze — blockers: … |
-| K-KB-001 | KernelBench (Level 1 subset) | no_training | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate K-KB-001; run reference and calibration on the GPU host, then freeze — blockers: … |
-| K-FUS-002 | KernelBench (Level 2 fusion) | no_training | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate K-FUS-002; run reference and calibration on the GPU host, then freeze — blockers:… |
-| K-FA-003 | FlashAttention | no_training | 1 x 24GB GPU | operator_download | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate K-FA-003; run reference and calibration on the GPU host, then freeze — blockers: … |
+| C-FA-004 | FlashAttention | no_training | 1 x 24GB GPU | operator_download | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| K-KB-001 | KernelBench (Level 1 subset) | no_training | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| K-FUS-002 | KernelBench (Level 2 fusion) | no_training | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| K-FA-003 | FlashAttention | no_training | 1 x 24GB GPU | operator_download | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU; data download by operator |
 
 ## Vision, embodied AI and multimodal (`cv`, 18 cases)
 
-Reference runs so far: parts (mock) 7, not run 11.
+Reference runs so far: real data (GPU) 18.
 
 ### Image generation and sampling (`cv-gen`)
 
 | Case | Anchor | Mode | Hardware | Data | Reference run | Next step / blockers |
 |---|---|---|---|---|---|---|
-| V-GEN-001 | DDPM | checkpoint | 1 x 24GB GPU | operator_download | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate V-GEN-001; run reference and calibration on the GPU host, then freeze — blockers:… |
-| V-SMP-002 | DDIM (training-free sampling of a frozen DDPM) | no_training | 1 x 24GB GPU | operator_download | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate V-SMP-002; run reference and calibration on the GPU host, then freeze — blockers:… |
-| V-DIT-003 | Scalable Diffusion Models with Transformers | judge_trains | 1 x 24GB GPU | public_verified | parts (mock) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate V-DIT-003; encode Imagenette with the SD VAE, compute Inception statistics, train… |
-| V-DST-004 | Consistency Models | checkpoint | 1 x 24GB GPU | operator_download | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate V-DST-004; run reference and calibration on the GPU host, then freeze — blockers:… |
-| T-SPEC-003 | Speculative decoding → diffusion sampling | no_training | 1 x 24GB GPU | operator_download | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate T-SPEC-003; run reference and calibration on the GPU host, then freeze — blockers… |
+| V-GEN-001 | DDPM | checkpoint | 1 x 24GB GPU | operator_download | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU; data download by operator |
+| V-SMP-002 | DDIM (training-free sampling of a frozen DDPM) | no_training | 1 x 24GB GPU | operator_download | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU; data download by operator |
+| V-DIT-003 | Scalable Diffusion Models with Transformers | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: encoding, training, sampling and FID need PyTorch/diffusers/GPU |
+| V-DST-004 | Consistency Models | checkpoint | 1 x 24GB GPU | operator_download | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU; data download by operator |
+| T-SPEC-003 | Speculative decoding → diffusion sampling | no_training | 1 x 24GB GPU | operator_download | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU; data download by operator |
 
 ### Recognition, 3D and medical imaging (`cv-rec`)
 
 | Case | Anchor | Mode | Hardware | Data | Reference run | Next step / blockers |
 |---|---|---|---|---|---|---|
-| V-BB-006 | ViT | judge_trains | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate V-BB-006; run reference and calibration on the GPU host, then freeze — blockers: … |
-| V-3DG-005 | 3D Gaussian Splatting for Real-Time Radiance Fi… | judge_trains | 1 x 24GB GPU | public_verified | parts (mock) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate V-3DG-005; download both zips, freeze with a secret seed, run plain 3DGS and the … |
-| IC-SPD-001 | 94% on CIFAR-10 in 3.29 seconds (airbench) | harness | 1 x 24GB GPU | operator_download | parts (mock) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate IC-SPD-001; run reference and calibration on the GPU host, then freeze — blockers… |
-| IC-RES-002 | ResNet | judge_trains | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate IC-RES-002; run reference and calibration on the GPU host, then freeze — blockers… |
-| IC-AUG-003 | AutoAugment | judge_trains | 1 x 24GB GPU | operator_download | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate IC-AUG-003; run reference and calibration on the GPU host, then freeze — blockers… |
-| MD-SEG-001 | nnU-Net: Self-adapting Framework for U-Net-Base… | judge_trains | 1 x 24GB GPU | public_verified | parts (mock) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate MD-SEG-001; download and preprocess the four MSD tasks with a secret seed, run th… |
+| V-BB-006 | ViT | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| V-3DG-005 | 3D Gaussian Splatting for Real-Time Radiance Fi… | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: Mip-NeRF 360 zips not downloadable here; no PyTorch/gsplat; dataset licence not stated by the authors |
+| IC-SPD-001 | 94% on CIFAR-10 in 3.29 seconds (airbench) | harness | 1 x 24GB GPU | operator_download | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU; data download by operator; prediction cap 30 s (measured 3 s on an RTX A6000) |
+| IC-RES-002 | ResNet | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| IC-AUG-003 | AutoAugment | judge_trains | 1 x 24GB GPU | operator_download | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU; data download by operator |
+| MD-SEG-001 | nnU-Net: Self-adapting Framework for U-Net-Base… | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: MSD tars not downloadable here (S3 blocked) and no nibabel/PyTorch in the build container |
 
 ### Embodied AI and control (`embodied`)
 
 | Case | Anchor | Mode | Hardware | Data | Reference run | Next step / blockers |
 |---|---|---|---|---|---|---|
-| E-ACT-001 | Diffusion Policy | checkpoint | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate E-ACT-001; run reference and calibration on the GPU host, then freeze — blockers:… |
-| E-RT-002 | Learning Fine-Grained Bimanual Manipulation wit… | checkpoint | 1 x 24GB GPU | public_verified | parts (mock) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate E-RT-002; install LIBERO on the GPU host, download demos, draw held-out initial s… |
-| E-VLA-003 | OpenVLA: An Open-Source Vision-Language-Action … | checkpoint | 1 x 24GB GPU | public_verified | parts (mock) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate E-VLA-003; install LIBERO and lerobot on the GPU host, download demos and models,… |
-| T-FM-001 | Flow Matching → action policy | checkpoint | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate T-FM-001; run reference and calibration on the GPU host, then freeze — blockers: … |
-| X-PPO-001 | PPO | judge_trains | 1 x 24GB GPU | public_verified | parts (mock) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate X-PPO-001; run reference and calibration on the GPU host, then freeze — blockers:… |
+| E-ACT-001 | Diffusion Policy | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| E-RT-002 | Learning Fine-Grained Bimanual Manipulation wit… | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: LIBERO/MuJoCo/PyTorch not in the build container; demos (6.2 GB) fetched by the operator; rollout limit … |
+| E-VLA-003 | OpenVLA: An Open-Source Vision-Language-Action … | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: LIBERO/MuJoCo/PyTorch/transformers and SmolVLM2 weights not in the build container |
+| T-FM-001 | Flow Matching → action policy | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| X-PPO-001 | PPO | judge_trains | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
 
 ### Multimodal and audio (`multimodal`)
 
 | Case | Anchor | Mode | Hardware | Data | Reference run | Next step / blockers |
 |---|---|---|---|---|---|---|
-| T-MM-004 | CLIP: Learning Transferable Visual Models From … | checkpoint | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate T-MM-004; run reference and calibration on the GPU host, then freeze — blockers: … |
-| T-AUDIO-005 | wav2vec 2.0: A Framework for Self-Supervised Le… | checkpoint | 1 x 24GB GPU | public_verified | not run | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate T-AUDIO-005; run reference and calibration on the GPU host, then freeze — blocker… |
+| T-MM-004 | CLIP: Learning Transferable Visual Models From … | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| T-AUDIO-005 | wav2vec 2.0: A Framework for Self-Supervised Le… | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
 
 ## Data science, recommendation, graphs and scientific domains (`data-science`, 15 cases)
 
-Reference runs so far: parts (mock) 4, real data (CPU) 3, synthetic data 8.
+Reference runs so far: real data (CPU) 4, real data (GPU) 11.
 
 ### Tabular data and text classification (CPU) (`tabular-text`)
 
 | Case | Anchor | Mode | Hardware | Data | Reference run | Next step / blockers |
 |---|---|---|---|---|---|---|
-| DS-GBM-001 | XGBoost | judge_trains | 8 CPU cores | public_verified | synthetic data | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate DS-GBM-001; run the reference on the real data, then freeze — blockers: Grinsztaj… |
-| DS-PIPE-002 (calibration case) | AutoGluon-Tabular | checkpoint | 8 CPU cores | public_verified | synthetic data | freeze with tools/prepare/run.py --raw-dir <raw-dir> — blockers: OpenML parquet files not reachable from the build hosts |
-| TC-FT-001 (calibration case) | Bag of Tricks for Efficient Text Classification… | checkpoint | 8 CPU cores | public_verified | synthetic data | freeze with tools/prepare/run.py --raw-dir <raw-dir> — blockers: Yelp parquet (Hugging Face) not reachable from the build hosts |
+| DS-GBM-001 | XGBoost | judge_trains | 8 CPU cores | public_verified | real data (CPU) | active: run agent jobs (./abench jobs run) — blockers: Grinsztajn benchmark files have no licence on the dataset card; the judge trains baseline and submission… |
+| DS-PIPE-002 (calibration case) | AutoGluon-Tabular | checkpoint | 8 CPU cores | public_verified | real data (CPU) | frozen and calibrated (active on the server); review tier cal cannot be active in this registry — blockers: OpenML parquet files not reachable from the build h… |
+| TC-FT-001 (calibration case) | Bag of Tricks for Efficient Text Classification… | checkpoint | 8 CPU cores | public_verified | real data (CPU) | frozen and calibrated (active on the server); review tier cal cannot be active in this registry — blockers: Yelp parquet (Hugging Face) not reachable from the … |
 
 ### Recommendation and graphs (`rec-graph`)
 
 | Case | Anchor | Mode | Hardware | Data | Reference run | Next step / blockers |
 |---|---|---|---|---|---|---|
-| RS-SEQ-001 | SASRec | checkpoint | 1 x 24GB GPU | public_verified | synthetic data | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate RS-SEQ-001; run the reference on the real data (GPU), then freeze |
-| RS-GRAPH-002 | LightGCN | checkpoint | 1 x 24GB GPU | public_verified | real data (CPU) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate RS-GRAPH-002; freeze data with tools/prepare/run.py, encrypt hidden split, run th… |
-| GN-OGB-002 | Open Graph Benchmark | checkpoint | 1 x 24GB GPU | public_verified | synthetic data | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate GN-OGB-002; run the reference on the real data (GPU), then freeze |
+| RS-SEQ-001 | SASRec | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) |
+| RS-GRAPH-002 | LightGCN | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) |
+| GN-OGB-002 | Open Graph Benchmark | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) |
 
 ### Finance and law (forecasting, documents, frozen-LLM pipelines) (`finance-law`)
 
 | Case | Anchor | Mode | Hardware | Data | Reference run | Next step / blockers |
 |---|---|---|---|---|---|---|
-| FN-LTSF-005 | Are Transformers Effective for Time Series Fore… | checkpoint | 1 x 24GB GPU | public_verified | real data (CPU) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate FN-LTSF-005; freeze data with tools/prepare/run.py, encrypt hidden split, run the… |
-| FN-QA-004 | FinQA | checkpoint | 1 x 24GB GPU | public_verified | parts (mock) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate FN-QA-004; run the reference with Qwen2.5-1.5B on the GPU host (dev then test), t… |
-| LG-LONG-001 | LexGLUE | checkpoint | 1 x 24GB GPU | public_verified | synthetic data | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate LG-LONG-001; run the reference on the real data (GPU), then freeze |
-| LG-RSN-003 | LegalBench | checkpoint | 1 x 24GB GPU | public_verified | parts (mock) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate LG-RSN-003; download nguha/legalbench@daec8237, freeze with a secret seed, run th… |
+| FN-LTSF-005 | Are Transformers Effective for Time Series Fore… | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) |
+| FN-QA-004 | FinQA | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: frozen model needs PyTorch/GPU |
+| LG-LONG-001 | LexGLUE | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) |
+| LG-RSN-003 | LegalBench | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: test rows only on Hugging Face (operator download); frozen model needs PyTorch/GPU |
 
 ### Physics and biology (`science`)
 
 | Case | Anchor | Mode | Hardware | Data | Reference run | Next step / blockers |
 |---|---|---|---|---|---|---|
-| PH-NO-001 | Fourier Neural Operator | checkpoint | 1 x 24GB GPU | public_verified | synthetic data | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate PH-NO-001; run the reference on the real data (GPU), then freeze |
-| PH-WELL-002 | The Well: a Large-Scale Collection of Diverse P… | checkpoint | 1 x 24GB GPU | public_verified | parts (mock) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate PH-WELL-002; download the three datasets, resample and freeze with a secret seed,… |
-| PH-MLIP-003 | MACE | checkpoint | 1 x 24GB GPU | public_verified | synthetic data | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate PH-MLIP-003; run the reference on the real data (GPU), then freeze |
-| PH-SYM-005 | SINDy (sparse identification of nonlinear dynam… | judge_trains | 8 CPU cores | generated | real data (CPU) | freeze with tools/prepare/run.py (secret seed set), then ./abench calibrate PH-SYM-005; freeze with the operator's escrowed seed, run the judge on the referenc… |
-| BI-PROT-001 | ProteinGym | checkpoint | 1 x 24GB GPU | public_verified | parts (mock) | freeze with tools/prepare/run.py --raw-dir <raw-dir>, then ./abench calibrate BI-PROT-001; run reference and calibration on the GPU host, then freeze — blocker… |
+| PH-NO-001 | Fourier Neural Operator | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) |
+| PH-WELL-002 | The Well: a Large-Scale Collection of Diverse P… | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: The Well (127 files, about 222 GB, sha256 checked) downloaded by the operator; reference training 36 min… |
+| PH-MLIP-003 | MACE | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
+| PH-SYM-005 | SINDy (sparse identification of nonlinear dynam… | judge_trains | 8 CPU cores | generated | real data (CPU) | active: run agent jobs (./abench jobs run) |
+| BI-PROT-001 | ProteinGym | checkpoint | 1 x 24GB GPU | public_verified | real data (GPU) | active: run agent jobs (./abench jobs run) — blockers: needs PyTorch/GPU |
 
 ## Pro Set (4 x H100, audit instead of retraining) (`pro`, 6 cases)
 

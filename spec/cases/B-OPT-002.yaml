@@ -115,9 +115,10 @@ oj:
     code_audit: "the operator replays search.py on the public data and checks that program.yaml is among its results"
 
 environment:
-  profile: gpu-torch
-  version: 1.0.0
+  profile: abench
+  version: 1.1.0
 resources:
+  pids: 2048
   budget_tier: budget
   hardware:
     reference: RTX 4090 24GB

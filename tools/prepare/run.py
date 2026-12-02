@@ -5,10 +5,11 @@
   python3 tools/prepare/run.py --case TC-FT-001 --raw-dir RAW --key-file ~/.abench/hidden.key
   ABENCH_ALLOW_SYNTHETIC=1 python3 tools/prepare/run.py --case TC-FT-001 --synthetic 2000 --key-file K
       synthetic data is for plumbing tests only; the lock file is marked synthetic and the case stays awaiting_data
-  python3 tools/prepare/run.py --case TC-FT-001 --activate                  # after the baseline calibration run
+  python3 tools/prepare/run.py --case TC-FT-001 --activate --run-id RUN     # after a passing reference calibration
 
 Writes sandbox/data/<ID>/*.npz (public), sandbox/hidden/<ID>/hidden.npz.enc (encrypted), sandbox/models/<ID>/...
-(frozen pretrained files, if any) and cases/<ID>/case/data_lock.yaml, then regenerates case/oj.yaml.
+(frozen pretrained files, if any) and cases/<ID>/case/data_lock.yaml (git-ignored). The tracked case/oj.yaml is never
+rewritten: readers overlay the lock on it (tools/catalog.py:effective_oj).
 """
 from __future__ import annotations
 
@@ -18,7 +19,6 @@ import importlib
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -33,10 +33,10 @@ sys.path.insert(0, str(HERE.parent))
 import hidden_store  # noqa: E402
 from file_hashes import git_blob_sha1 as _git_blob_sha1  # noqa: E402
 from prepare.common import Frozen, md5_file, sha256_file, tree_hash  # noqa: E402
+from prepare.data_identity import data_identity  # noqa: E402
 
 
 HF_RESOLVE = re.compile(r"^https://huggingface\.co/(datasets/)?([^/]+/[^/]+)/resolve/([0-9a-f]{40})/(.+)$")
-HF_TREE = re.compile(r"^https://huggingface\.co/(datasets/)?([^/]+/[^/]+)/tree/([0-9a-f]{40})/?$")
 
 
 def _get_json(url: str):
@@ -80,7 +80,7 @@ def verify_sources(mod, raw: Path, allow_unverified: bool) -> list[dict]:
     # invocation still contacts the publisher and independently verifies every local file's bytes.
     directories = {}
     for s in getattr(mod, "SOURCES", []):
-        url, name = s.get("url") or "", s.get("name") or ""
+        name = s.get("name") or ""
         targets = []
         from prepare.sources import files as source_files
         for resolved_url, raw_path, _ in source_files(s):
@@ -127,29 +127,18 @@ def verify_sources(mod, raw: Path, allow_unverified: bool) -> list[dict]:
     return out
 
 
-def escrow_seed(case: str, env: str, key_file: Path, hidden_sha: str) -> str:
-    """Store the secret generator seed next to the hidden-set key (0600), so the held-out set can be regenerated."""
-    import json
-    import time
-    d = key_file.expanduser().resolve().parent / "seeds"
-    d.mkdir(mode=0o700, parents=True, exist_ok=True)
-    p = d / f"{case}.json"
-    body = json.dumps({"case": case, "env": env, "seed": os.environ[env], "hidden_sha256_plain": hidden_sha,
-                       "frozen_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, indent=1)
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # never readable by others, even briefly
-    with os.fdopen(fd, "w") as f:
-        f.write(body)
-    p.chmod(0o600)
-    return str(p)
-
-
 def module_for(case: str):
     return importlib.import_module("prepare." + case.lower().replace("-", "_"))
 
 
+def _rows(arrays: dict) -> int:
+    """Length of the first array with a leading axis; scalar metadata (e.g. a wild-type sequence) has none."""
+    return next((len(a) for a in arrays.values() if np.ndim(a)), 0)
+
+
 def _write_frozen(case: str, fz: Frozen, key_file: Path, synthetic: bool, storage: Path) -> dict:
     pub_dir = storage / "sandbox" / "data" / case
-    hid_path = storage / "sandbox" / "hidden" / case / "hidden.npz.enc"
+    hid_path = storage / "sandbox" / "hidden" / case / fz.hidden_name
     mod_dir = storage / "sandbox" / "models" / case
     for d in (pub_dir, hid_path.parent):
         if d.exists():
@@ -162,9 +151,8 @@ def _write_frozen(case: str, fz: Frozen, key_file: Path, synthetic: bool, storag
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open('wb') as output:
             np.savez(output, **arrays)
-        first = next(iter(arrays.values()))
         lock["public"].append({"path": str(p.relative_to(storage)), "sha256": sha256_file(p),
-                               "keys": sorted(arrays), "rows": int(len(first))})
+                               "keys": sorted(arrays), "rows": _rows(arrays)})
     for name, src in fz.raw_files.items():
         p = pub_dir / name
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -174,9 +162,8 @@ def _write_frozen(case: str, fz: Frozen, key_file: Path, synthetic: bool, storag
         np.savez(plain, **fz.hidden)
         plain.seek(0)
         identity = hidden_store.encrypt_stream(hidden_store.read_key(key_file), plain, output)
-    first = next(iter(fz.hidden.values()))
     lock["hidden"] = {"path": str(hid_path.relative_to(storage)), "sha256_plain": identity['sha256_plain'],
-                      "keys": sorted(fz.hidden), "rows": int(len(first))}
+                      "keys": sorted(fz.hidden), "rows": _rows(fz.hidden)}
     if fz.models:
         if mod_dir.exists():
             shutil.rmtree(mod_dir)
@@ -197,17 +184,30 @@ def _write_frozen(case: str, fz: Frozen, key_file: Path, synthetic: bool, storag
             shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".git", ".cache", "*.lock", "*.metadata"))
             lock["judge_models"].append({"name": name, "path": str(dst.relative_to(storage)), "tree_sha256": tree_hash(dst)})
     lock["sources_sha256"] = fz.sources_sha256
+    lock['data_identity'] = data_identity(case, lock)
     if fz.notes:
         lock["notes"] = fz.notes
     return lock
 
 
-def freeze(case: str, fz: Frozen, key_file: Path, synthetic: bool, *, metadata=None, regenerate=False,
-           seed_env=None) -> dict:
+def freeze(case: str, fz: Frozen, key_file: Path, synthetic: bool, *, metadata=None, seed_env=None,
+           expected_identity=None) -> dict:
     """Build privately, verify, then publish with rollback and a lock written after the data directories."""
     from prepare.artifacts import Publication, atomic_text, verify_frozen
     with Publication(ROOT, case) as publication, ExitStack() as cleanup:
         lock = _write_frozen(case, fz, key_file, synthetic, publication.staging)
+        if expected_identity is not None:
+            if lock['data_identity'] != expected_identity:
+                raise ValueError(f'{case}: rebuilt inputs differ from the frozen data release; '
+                                 'import its matching bundle or create a new release in a separate checkout')
+            previous_path = ROOT / 'cases' / case / 'case/data_lock.yaml'
+            if previous_path.is_file():
+                previous = yaml.safe_load(previous_path.read_text()) or {}
+                if data_identity(case, previous) != expected_identity:
+                    raise ValueError(f'{case}: frozen data release changed while preparing; retry against the matching release')
+                for field in ('activation', 'calibration'):
+                    if field in previous:
+                        lock[field] = previous[field]
         verify_frozen(publication.staging, lock, key_file)
         if metadata:
             lock.update(metadata)
@@ -216,8 +216,6 @@ def freeze(case: str, fz: Frozen, key_file: Path, synthetic: bool, *, metadata=N
         atomic_text(staged_lock, '# written by tools/prepare/run.py; do not edit by hand\n'
                     + yaml.safe_dump(lock, allow_unicode=True, sort_keys=False), 0o644)
         mappings = [(lock_path, staged_lock)]
-        if regenerate:
-            mappings.append((lock_path.parent / 'oj.yaml', None))
         if seed_env:
             import json
             import time
@@ -240,9 +238,7 @@ def freeze(case: str, fz: Frozen, key_file: Path, synthetic: bool, *, metadata=N
             staged = publication.staging / 'sandbox' / kind / case
             if staged.exists():
                 mappings.append((ROOT / 'sandbox' / kind / case, staged))
-        generate = (lambda: subprocess.run([sys.executable, str(ROOT / 'tools/build_standard_cases.py'),
-                                            '--case', case], check=True)) if regenerate else None
-        publication.publish(mappings, before_commit=generate, last=(lock_path,))
+        publication.publish(mappings, last=(lock_path,))
         return lock
 
 
@@ -254,6 +250,7 @@ def main() -> int:
     ap.add_argument("--key-file")
     ap.add_argument("--list-sources", action="store_true")
     ap.add_argument("--activate", action="store_true")
+    ap.add_argument("--run-id", default="ojcal-prepare", help="reference calibration run to verify before activation")
     ap.add_argument("--allow-unverified", action="store_true",
                     help="record sources that could not be checked against their publisher (no network) instead of failing")
     a = ap.parse_args()
@@ -263,17 +260,12 @@ def main() -> int:
         print(yaml.safe_dump(mod.SOURCES, allow_unicode=True, sort_keys=False, width=110))
         return 0
     if a.activate:
-        from prepare.artifacts import Publication, atomic_text
-        with Publication(ROOT, a.case) as publication:
-            lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
-            if lock.get("synthetic"):
-                raise SystemExit("refusing to activate a case whose data is synthetic")
-            lock["activation"] = "active"
-            staged = publication.staging / 'data_lock.yaml'
-            atomic_text(staged, yaml.safe_dump(lock, allow_unicode=True, sort_keys=False), 0o644)
-            publication.publish([(lock_path, staged), (lock_path.parent / 'oj.yaml', None)],
-                before_commit=lambda: subprocess.run([sys.executable, str(ROOT / "tools/build_standard_cases.py"),
-                                                     "--case", a.case], check=True), last=(lock_path,))
+        from prepare.batch import Manual, activate
+        try:
+            activate(a.case, a.run_id)
+        except Manual as exc:
+            raise SystemExit(str(exc)) from exc
+        lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
     else:
         if not a.key_file:
             raise SystemExit("--key-file is required")
@@ -283,8 +275,9 @@ def main() -> int:
             fz = mod.synthetic(a.synthetic)
         elif a.raw_dir:
             seed_env = getattr(mod, "SECRET_SEED_ENV", None)
-            if seed_env and not os.environ.get(seed_env):
-                raise SystemExit(f"set {seed_env} to a secret integer before freezing {a.case}")
+            if seed_env:
+                from prepare.seeds import resolve_seed
+                os.environ[seed_env] = resolve_seed(a.case, seed_env, a.key_file)
             from prepare.sources import resolve_paths
             resolve_paths(Path(a.raw_dir), mod.SOURCES)
             print(f"{a.case}: verifying raw files against their publishers")
@@ -293,8 +286,13 @@ def main() -> int:
         else:
             raise SystemExit("pass --raw-dir (real data) or --synthetic N (plumbing test)")
         metadata = {"source_verification": verified} if a.raw_dir and not a.synthetic else None
-        lock = freeze(a.case, fz, Path(a.key_file), bool(a.synthetic), metadata=metadata, regenerate=True,
-                      seed_env=seed_env if a.raw_dir and not a.synthetic else None)
+        expected_identity = None
+        if a.raw_dir and not a.synthetic and lock_path.is_file():
+            previous = yaml.safe_load(lock_path.read_text()) or {}
+            if not previous.get('synthetic'):
+                expected_identity = data_identity(a.case, previous)
+        lock = freeze(a.case, fz, Path(a.key_file), bool(a.synthetic), metadata=metadata,
+                      seed_env=seed_env if a.raw_dir and not a.synthetic else None, expected_identity=expected_identity)
     print(f"{a.case}: lock {lock_path.relative_to(ROOT)} activation={lock['activation']}"
           + ("  [SYNTHETIC]" if lock.get("synthetic") else ""))
     return 0

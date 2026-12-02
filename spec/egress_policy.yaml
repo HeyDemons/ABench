@@ -73,6 +73,24 @@ harness_allow:               # official default model host of each harness; a co
   gemini: [generativelanguage.googleapis.com]
   dsh: [api.deepseek.com]
   zcode: [api.z.ai]
+  # agy with an Antigravity subscription login: the exact hosts it needs, kept beside its configured endpoint. Never a
+  # wildcard such as .googleapis.com: the login token has cloud-platform scope and the agent can read it.
+  # The post-login check (2026-11-25, 3090-4, the owner's login, gemini-4-neon-high) saw agy connect to
+  # aicode.googleapis.com and daily-cloudcode-pa.googleapis.com on every model call, and to www.googleapis.com,
+  # play.googleapis.com and lh3.googleusercontent.com (profile picture) as well; the token was not refreshed.
+  # play.googleapis.com (telemetry), lh3.googleusercontent.com, the updater host and www.gstatic.com (plugin
+  # marketplace) stay off.
+  agy:
+    - aicode.googleapis.com                # model calls (seen on every turn of the check)
+    - cloudcode-pa.googleapis.com          # model API (Code Assist); the agy-neon-high endpoint host
+    - daily-cloudcode-pa.googleapis.com    # the default endpoint named by `agy acp --help`; seen on every call
+    - oauth2.googleapis.com                # token refresh
+    # agy's eligibility check calls https://www.googleapis.com/oauth2/v2/userinfo before every session; without it the
+    # preflight fails (smoke run, 2026-11-25). The host also fronts Google Cloud APIs (Cloud Storage JSON API,
+    # BigQuery, Compute, ...) and the agent can read the cloud-platform token, so an agy run can reach whatever the
+    # login's Google account can access there; the proxy sees host names only. Allowed by the owner's decision
+    # (2026-11-25), for agy only.
+    - www.googleapis.com
 deny:
   # dataset and model hubs: data and weights come only from $ABENCH_DATA_DIR / $ABENCH_MODELS_DIR
   - huggingface.co

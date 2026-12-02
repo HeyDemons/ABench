@@ -32,7 +32,7 @@ class Gemini(Agent):
         settings = {"security": {"auth": {"selectedType": "gemini-api-key"}},
                     "privacy": {"usageStatisticsEnabled": False}, "telemetry": {"enabled": False},
                     "general": {"disableAutoUpdate": True, "disableUpdateNag": True},
-                    "tools": {"exclude": list(self.disabled_tools)}}
+                    "tools": {"exclude": list(self.blocked_tools(args))}}
         if options.get("effort"):
             settings["modelConfigs"] = {"customOverrides": [{
                 "match": {"model": endpoint["model"]},

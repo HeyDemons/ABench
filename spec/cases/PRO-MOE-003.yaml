@@ -122,9 +122,10 @@ oj:
     code_audit: "the operator inspects model.py for special handling of the evaluation or of the FLOPs count"
 
 environment:
-  profile: pro-h100
-  version: 1.0.0
+  profile: abench
+  version: 1.1.0
 resources:
+  pids: 8192
   budget_tier: pro
   hardware:
     reference: 4 x H100 80GB SXM with NVLink

@@ -29,7 +29,8 @@ PARAMS = {"nfes": list(NFES), "n_uncond": N_UNCOND, "batch": BATCH, "length": LE
 HELD_OUT_KEYS = ["prefixes", "references"]
 PIPELINE = [{"stage": "sample", "timeout": 300 + 3000, "finish_cap": 3000, "tail_slack": 10, "threads": 8,
              "held_out": True, "models": True},
-            {"stage": "score", "timeout": 60, "finish_cap": 1800, "tail_slack": 10, "threads": 8, "held_out": True,
+            # score times nothing; its timeout bounds the whole stage, so it must cover the finish cap.
+            {"stage": "score", "timeout": 60 + 1800, "finish_cap": 1800, "tail_slack": 10, "threads": 8, "held_out": True,
              "models": False, "judge_models": True, "carry": {"sample": ["samples.npz"]}}]
 
 

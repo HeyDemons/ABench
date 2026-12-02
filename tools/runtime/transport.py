@@ -20,6 +20,22 @@ class DockerPathMissing(DockerError):
     """Docker reached the container, but the requested artifact does not exist."""
     pass
 
+class ArchiveRejected(ValueError):
+    """The archive's own content breaks a transfer rule, so transferring it again is refused the same way."""
+    def __init__(self, message, *, rule, member=None, member_type=None):
+        super().__init__(message)
+        self.rule, self.member, self.member_type = rule, member, member_type
+
+    def details(self):
+        details = {'rule': self.rule, 'member': self.member, 'error': str(self)}
+        if self.member_type:
+            details['member_type'] = self.member_type
+        return details
+
+def _member_type(member):
+    return ('symlink' if member.issym() else 'hardlink' if member.islnk() else 'character_device' if member.ischr()
+            else 'block_device' if member.isblk() else 'fifo' if member.isfifo() else 'other')
+
 def safe_extract(archive, destination, max_bytes=2 * 1024**3, max_members=100000):
     """Extract regular files/directories only, bounding both declared and copied bytes."""
     destination = Path(destination)
@@ -33,15 +49,20 @@ def safe_extract(archive, destination, max_bytes=2 * 1024**3, max_members=100000
             path = PurePosixPath(member.name)
             if (count > max_members or path.is_absolute() or '..' in path.parts
                     or not (member.isfile() or member.isdir()) or member.size < 0):
-                raise ValueError(f'unsafe archive member: {member.name}')
+                rule = ('member_limit' if count > max_members else 'absolute_path' if path.is_absolute() else
+                        'parent_reference' if '..' in path.parts else
+                        'member_type' if not (member.isfile() or member.isdir()) else 'negative_size')
+                raise ArchiveRejected(f'unsafe archive member: {member.name}', rule=rule, member=member.name,
+                                      member_type=_member_type(member) if rule == 'member_type' else None)
             if not path.parts or str(path) == '.':
                 continue
             if str(path) in seen:
-                raise ValueError(f'duplicate archive member: {member.name}')
+                raise ArchiveRejected(f'duplicate archive member: {member.name}', rule='duplicate_member',
+                                      member=member.name)
             seen.add(str(path))
             total += member.size
             if total > max_bytes:
-                raise ValueError('archive exceeds byte limit')
+                raise ArchiveRejected('archive exceeds byte limit', rule='byte_limit', member=member.name)
             target = destination.joinpath(*path.parts)
             for parent in [target, *target.parents]:
                 if parent == destination.parent:
@@ -52,9 +73,11 @@ def safe_extract(archive, destination, max_bytes=2 * 1024**3, max_members=100000
                 try:
                     member = tarfile.data_filter(member, str(destination))
                 except tarfile.FilterError as exc:
-                    raise ValueError(f'unsafe archive member: {member.name}') from exc
+                    raise ArchiveRejected(f'unsafe archive member: {member.name}', rule='data_filter',
+                                          member=member.name) from exc
                 if member is None:
-                    raise ValueError('archive member rejected by data filter')
+                    raise ArchiveRejected('archive member rejected by data filter', rule='data_filter',
+                                          member=str(path))
             if member.isdir():
                 target.mkdir(parents=True, exist_ok=True)
             else:
@@ -101,6 +124,11 @@ def content_hash(source):
     sink = HashSink()
     _write_tar(source, sink)
     return sink.digest.hexdigest()
+
+# A container create makes the daemon write synchronously to its data root, so it waits behind whatever the kernel is
+# still writing back to that disk (other runs' staged data, other users' writes): over 120 s on a busy shared disk
+# (a busy shared GPU host, 2026-11-25). The daemon finishes a create its client gave up on; cleanup then reports that container.
+CREATE_TIMEOUT = 600
 
 class Docker:
     def __init__(self, executable='docker'):
@@ -154,7 +182,8 @@ class Docker:
         name = 'abench-' + uuid.uuid4().hex
         self.pending_containers.append(name)
         try:
-            result = self.run(['create', '--name', name, *self._labels(run_id, labels), *(options or []), image, *command])
+            result = self.run(['create', '--name', name, *self._labels(run_id, labels), *(options or []), image, *command],
+                              timeout=CREATE_TIMEOUT)
         except DockerTimeout:
             raise
         except DockerError:
@@ -250,7 +279,6 @@ class Docker:
                     gone.append(oid)
             removed[kind] = gone
         return removed
-    cleanup = gc
     def cached_volume(self, source, image):
         from runtime.cache import for_docker
         return for_docker(self).directory(source, image)

@@ -31,7 +31,7 @@ agent_visible:
   interface: [harness/interface.md]
 data:
   public: [{path: sandbox/data/DS-GBM-001/train.npz, sha256: <hex>, rows: 256}]
-  hidden: {path: sandbox/hidden/DS-GBM-001/test.npz.enc, sha256_plain: <hex>, rows: 128}
+  hidden: {path: sandbox/hidden/DS-GBM-001/hidden.npz.enc, sha256_plain: <hex>, rows: 128}
 submission:
   kind: code_plus_checkpoint # code_only | code_plus_checkpoint | report_only
   entry: model.py
@@ -39,7 +39,7 @@ submission:
   allowed_top_level: [README.md, model.py, src, checkpoint, report, references.yaml, manifest.yaml]
   max_bytes: 52428800
   report_profile: design_report_v2
-environment: {profile: cpu-sci, version: "1.0.0"}
+environment: {profile: abench, version: "1.0.0"}
 resources:
   budget_tier: budget
   hardware: {reference: "8 CPU cores"}
@@ -74,8 +74,10 @@ and, for `code_plus_checkpoint`, `checkpoint`. This keeps the agent from carryin
 data or self-reported artifacts in extra top-level files.
 
 `judge.kind: pending` means the case's judge is not yet frozen; runs only do format checks and the result is `judge_pending`.
-A configured judge with `judge.activation: awaiting_data` (data not yet frozen by the operator) also stops after the format check
-with `judge_pending`.
+A configured judge with `judge.activation: awaiting_data` and no frozen data also stops after the format check
+with `judge_pending`. Once real data is frozen the case is judged and can score whether or not its reference has
+been calibrated; the evaluation records `reference_calibrated` (false while `awaiting_data`). Calibration is the
+case author's check, and the oracle's reference calibration runs themselves are never scored.
 
 Implemented judge kinds:
 
@@ -84,7 +86,7 @@ Implemented judge kinds:
 | `harness` | all 73 cases, including IC-SPD-001 | runs `harness/stages.py` through shared stage protocol v1.2, once per stage and seed in a fresh container. Only declared carry artifacts cross stages; held-out inputs arrive after T, except IC-SPD-001, whose unlabeled test images are given before training as in its speedrun contract (P within 5 s of G, the predictions written within 3 s more). Host-side `metrics.py` computes metrics using labels and references held in memory. Existing baseline, bootstrap and gate semantics are preserved. |
 
 Legacy judge kinds are retained only as historical record values; current cases all use the shared harness. Resource declarations and versioned profiles are required; defaults and caps come from
-`spec/container_policy.yaml`. TC-FT-001 and DS-PIPE-002 declare `leaderboard: none`, other cases `all`.
+`spec/container_policy.yaml`. Every case declares `leaderboard: all`.
 
 The standard reference cases (`standard: true` in `oj.yaml`) are generated from `spec/standard_cases/<ID>.yaml`; see
 `spec/standard_cases/README.md`.
@@ -95,7 +97,9 @@ The standard reference cases (`standard: true` in `oj.yaml`) are generated from 
   with keystream SHA256(enc_key‖nonce‖counter); encryption and authentication use two subkeys derived from the master key.
 - Generation: `python3 tools/hidden_store.py keygen <path>` (0600, O_EXCL, never overwrites an existing key).
 - Freezing: `tools/prepare/run.py --case <ID> --raw-dir RAW --key-file <key>` verifies the raw files, writes the public files
-  and the ciphertext `hidden.npz.enc`, records the hashes in `case/data_lock.yaml` and regenerates `oj.yaml`.
+  and the ciphertext `hidden.npz.enc`, and records the hashes in `case/data_lock.yaml`. That lock is git-ignored and is the
+  only place frozen data and activation live: `oj.yaml` is generated from the spec alone, and every reader overlays the
+  lock on it (`tools/catalog.py:effective_oj`).
 - The key is given to the judge only via `--hidden-key-file`; it never enters the agent's environment variables and should not be in any directory the agent can read.
 
 ## 4. Evaluation flow (`tools/oj_eval.py`)
@@ -118,14 +122,25 @@ The standard reference cases (`standard: true` in `oj.yaml`) are generated from 
    `submission_invalid` / `runtime_error` / `time_limit_exceeded` /
    `wrong_output_format` / `judge_pending`; the runner writes `judge_error` when the judge stops with an error after the
 agent stage), `metrics`, `gates`. All temporary directories are deleted.
+   Beside it, in the run directory (`tools/judge_log.py`, host-side records only): `judge_log.jsonl`, an append-only
+   log with a `start` line and an `end` line for every judge attempt (by the runner, `abench recover` or
+   `abench judge`, refused and failed ones included: UTC times, host, PID, backend, GPUs, outcome `recorded` /
+   `failed` / `interrupted` / `no_record`, error and last traceback frames, re-judge reason, the sha256 of the
+   `evaluation.json` it wrote), and `judge_outputs-<attempt>.json`, what the stages of every seed run (submission and
+   baseline) returned before `metrics.py` read it: dtype, shape, sha256 and statistics of each output array, and its
+   values when it has at most 4,096 elements, within 4 MiB per file (above that the largest arrays lose their
+   values first). Both files are created 0600. `evaluation.json` names both (`judge_attempt`, `judge_outputs`);
+   `attempt.json` names the attempt on the runner's judge phase and in `judging`. Neither changes a metric, gate or
+   verdict, and a judge log that cannot be written never stops judging (a warning; that evaluation names no attempt).
 
 6. **Uncertainty of the primary metric.** Cases whose `metrics.py` declares `RESAMPLE` (groups of reference keys and
    output arrays that index the same held-out examples) get `primary_ci95`: a percentile bootstrap over held-out
    examples (200 resamples, fixed seed; `abench_metrics.bootstrap_ci`), per run, and in the record the mean of the
    per-run bounds. Rankings treat differences inside the interval as ties; the tie rule is stated in each task
    statement that has one.
-7. **Environment.** Image digests must match the platform-specific published locks in
-   `spec/env/images.lock.yaml`, keyed `name@version`: a case runs the profile version its spec pins, so a newer
+7. **Environment.** In strict mode image digests must match the platform-specific published locks in
+   `spec/env/images.lock.yaml`, keyed `name@version` (none is published yet, so strict scoring relies on the host-local
+   locks described below): a case runs the profile version its spec pins, so a newer
    version of the profile never changes an older case's environment. Versions are semantic versions. Agents run in
    the same profile image; each harness CLI is a host-built bundle locked by its content digest. Build identities
    also track the platform and actual parent image. Only the needed profiles and bundles are built; cases reuse their
@@ -134,11 +149,13 @@ agent stage), `metrics`, `gates`. All temporary directories are deleted.
    `~/.cache/abench/images`). These local cache records never substitute for published digest locks.
    Dependency environments are recorded inside profile
    images using `tools/record_environment.py` (`spec/env/lock/<profile>@<version>.json`). Changing a profile's
-   packages means a new version in `spec/env/profiles.yaml`; published versions are never rebuilt. Local
-   development images can validate the pipeline but are unscorable, unless the operator locks their exact image IDs
+   packages means a new version in `spec/env/profiles.yaml`; published versions are never rebuilt. With
+   `ABENCH_STRICT=1` (release mode) these locks are required for scoring; by default (development) a missing or
+   mismatched lock is recorded (`image_locked`, `image_locks`) and warned about, and the run can score. In strict
+   mode local development images can validate the pipeline but are unscorable, unless the operator locks their exact image IDs
    on the host (`./abench images lock --local`, `spec/env/images.local.lock.yaml`). Such runs score, and their
    records mark the agent, sidecar and judge images as `local` (unpublished) locks.
-   The host's `tools/` tree must match `ABENCH_JUDGE_TOOLS_SHA256`. The container path does not require
+   The host's `tools/` tree is recorded; when `ABENCH_JUDGE_TOOLS_SHA256` is set it must match. The container path does not require
    `ABENCH_JUDGE_PYTHONPATH`. Scoring also requires `linux/amd64` and the case's GPU count on idle cards (Pro: an
    exclusive 4-GPU node). A GPU model other than the reference class does not affect scoring; it is recorded
    (`judge_gpu_inventory`, `judge_gpu_class_matches`, `agent_hardware`) and reported.
@@ -208,5 +225,5 @@ Only credential variable names enter records. Model URL/protocol/source are reco
 
 `agent_run.json` adds `sandbox`, `model_endpoint`, `run_config` and `catalog`; existing field names remain valid.
 The catalog snapshot fixes difficulty, resource class, area, subset, task type and leaderboard membership for
-later reports. The default `all` suite includes Pro and entry-level groups; pipeline-calibration cases do not
-enter scored summaries. `ABENCH_JUDGE_DEVICE` overrides remain recorded and unscorable.
+later reports. The default `all` suite includes Pro and entry-level groups; every case declares `leaderboard: all`
+(`tools/catalog.py` checks it), so every case enters scored summaries. `ABENCH_JUDGE_DEVICE` overrides remain recorded and unscorable.

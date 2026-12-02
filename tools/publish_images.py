@@ -9,7 +9,6 @@ release for scoring.
 """
 import hashlib
 import json
-from pathlib import Path
 import subprocess
 
 import yaml
@@ -82,7 +81,6 @@ def main():
             profile(definition['extends'])
         platforms = config['images'][name]['platforms']
         version = image_version(name)
-        tag = f'{config["namespace"]}/{name}:{version}'
         if release(name, version, f'docker/profiles/{name}/Dockerfile', platforms):
             # Only reference-amd64 is used for scoring; lock every published platform environment separately.
             for platform in platforms:

@@ -31,7 +31,9 @@ SOURCES = ([{"name": f"coco-karpathy/data/{s}-00000-of-00001.parquet",
              "license": "COCO annotations CC BY 4.0"} for s in ("train", "restval", "validation", "test")]
            + [{"name": "COCO 2014 images", "url": "http://images.cocodataset.org/zips/train2014.zip and val2014.zip",
                "license": "COCO terms of use (images: Flickr terms)", "note": "unzip to RAW/coco/train2014 and RAW/coco/val2014"},
-              {"name": "sugar-crepe/data/*.json", "url": f"https://github.com/RAIVNLab/sugar-crepe/tree/{SUGAR_COMMIT}/data", "license": "MIT"}]
+              *({"name": f"sugar-crepe/{s}.json", "raw_path": f"sugar-crepe/{s}.json", "size": size, "license": "MIT",
+                 "url": f"https://github.com/RAIVNLab/sugar-crepe/blob/{SUGAR_COMMIT}/data/{s}.json"}
+                for s, size in zip(SUBSETS, (158863, 484593, 176843, 361126, 312629, 154665, 57569)))]
            + [{"name": f"{k}/", "url": f"https://huggingface.co/{r}/tree/{rev}", "files": fs, "license": "Apache-2.0"}
               for k, (r, rev, fs) in MODELS.items()])
 

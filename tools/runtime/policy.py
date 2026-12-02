@@ -36,15 +36,26 @@ def resources_for(oj):
             raise ValueError(f'{key} exceeds container policy: {value}')
     return result
 
+def host_share():
+    """Runs sharing one Docker host at once (ABENCH_HOST_SHARE, set by `abench jobs` to its concurrency)."""
+    import os
+    share = int(os.environ.get('ABENCH_HOST_SHARE') or 1)
+    if share < 1:
+        raise ValueError('ABENCH_HOST_SHARE must be a positive integer')
+    return share
+
+
 def host_scaled(resources, docker_info=None):
     """All CPUs and nearly all memory of the Docker host (container policy host_scale), with /dev/shm and process
-    limits to match, as on the original host runner, which set none. GPUs stay as declared. Without the host's
-    totals the declared values stay."""
+    limits to match, as on the original host runner, which set none; with ABENCH_HOST_SHARE = n, an equal 1/n of
+    them. GPUs stay as declared. Without the host's totals the declared values stay."""
     scale = policy().get('host_scale')
     raw = (docker_info or {}).get('raw') or {}
     total, cpus = int(raw.get('MemTotal') or 0), int(raw.get('NCPU') or 0)
     if not scale or total <= 0 or cpus <= 0:
         return resources
+    share = host_share()
+    total, cpus = total // share, max(1, cpus // share)
     mib = 1024 ** 2   # whole MiB: the kernel rounds memory.max down to a page, and records must equal the cgroup
     memory = int(total * float(scale['memory_fraction'])) // mib * mib
     return {**resources, 'cpus': cpus, 'memory': memory, 'shm_size': int(memory * float(scale['shm_fraction'])) // mib * mib,

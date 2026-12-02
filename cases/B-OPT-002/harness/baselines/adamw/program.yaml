@@ -1,5 +1,6 @@
 # AdamW in the primitive language: the baseline the evaluator trains next to every submission.
-# lr and wd are placeholders until the operator's pre-activation sweep (as for B-OPT-001's AdamW).
+# lr and wd from the operator's pre-activation sweep (task statement): lr {1e-3, 2e-3, 3e-3, 4.5e-3, 6e-3} x wd
+# {0.05, 0.1} on the self-check split (seed 1000); best dev loss 4.337.
 state: [m, v]
 constants: {b1: 0.9, b2: 0.95, wd: 0.1}
 lr: 3.0e-3

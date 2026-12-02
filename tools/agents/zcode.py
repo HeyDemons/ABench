@@ -54,8 +54,10 @@ class ZCode(Agent):
         argv = ["python3", "/abench/control/secret_config.py", "--template", str(home / ".zcode-abench/provider_config.template.json"),
                 "--out", str(home / ".zcode-abench/provider_config.json"), "--key-env", endpoint["key_env"],
                 "--placeholder", PLACEHOLDER, "--",
-                "zcode", "--prompt", prompt, "--cwd", str(paths["workspace"]), "--mode", "yolo", "--output-format", "stream-json",
-                "--disallowed-tools", ",".join(self.disabled_tools)]
+                "zcode", "--prompt", prompt, "--cwd", str(paths["workspace"]), "--mode", "yolo", "--output-format", "stream-json"]
+        blocked = self.blocked_tools(args)
+        if blocked:
+            argv += ["--disallowed-tools", ",".join(blocked)]
         env = {"ZCODE_PERSONAL_PROVIDER_CONFIG_FILE": str(home / ".zcode-abench/provider_config.json")}
         return Launch(argv, env, b"", {".zcode-abench/provider_config.template.json": json.dumps(config, indent=2) + "\n"})
 

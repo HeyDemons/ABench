@@ -34,7 +34,7 @@ def main():
     student = AutoModelForCausalLM.from_pretrained(f"{models}/SmolLM2-135M", local_files_only=True, torch_dtype=torch.float32).to(dev)
     teacher = AutoModelForCausalLM.from_pretrained(f"{models}/SmolLM2-1.7B", local_files_only=True, torch_dtype=torch.bfloat16).to(dev).eval()
     toks = read_shard(Path(a.data) / "fwedu_train_000001.bin")[:-1_048_577]
-    T, B = 1024, 32
+    T, B, MICRO = 1024, 32, 8
     steps = 2 if a.quick else a.tokens // (T * B)
     opt = torch.optim.AdamW(student.parameters(), lr=3e-4, betas=(0.9, 0.95), weight_decay=0.1)
     lr_at = lambda s: s / 200 if s < 200 else 0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * (s - 200) / max(1, steps - 200)))
@@ -44,15 +44,21 @@ def main():
     for s in range(steps):
         starts = rng.integers(0, len(toks) - T - 1, B)
         x = torch.from_numpy(np.stack([toks[i:i + T + 1].astype(np.int64) for i in starts])).to(dev)
-        with torch.no_grad():
-            t_logits = teacher(input_ids=x[:, :-1]).logits.float()
-        with torch.autocast(device_type="cuda" if dev == "cuda" else "cpu", dtype=torch.bfloat16):
-            s_logits = student(input_ids=x[:, :-1]).logits.float()
-        ce = torch.nn.functional.cross_entropy(s_logits.reshape(-1, s_logits.shape[-1]), x[:, 1:].reshape(-1))
-        kl = torch.nn.functional.kl_div(torch.log_softmax(s_logits, -1), torch.log_softmax(t_logits, -1), log_target=True,
-                                        reduction="batchmean") / T
-        loss = 0.5 * ce + 0.5 * kl
-        loss.backward()
+        # The batch loss as a weighted sum over micro-batches of equal-length windows: the same gradient as one pass,
+        # without the full-batch float logits of teacher and student, which fill a 48 GB card.
+        ce, kl = 0.0, 0.0
+        for i in range(0, B, MICRO):
+            xm, w = x[i:i + MICRO], min(MICRO, B - i) / B
+            with torch.no_grad():
+                t_logits = teacher(input_ids=xm[:, :-1]).logits.float()
+            with torch.autocast(device_type="cuda" if dev == "cuda" else "cpu", dtype=torch.bfloat16):
+                s_logits = student(input_ids=xm[:, :-1]).logits.float()
+            ce_m = torch.nn.functional.cross_entropy(s_logits.reshape(-1, s_logits.shape[-1]), xm[:, 1:].reshape(-1))
+            kl_m = torch.nn.functional.kl_div(torch.log_softmax(s_logits, -1), torch.log_softmax(t_logits, -1),
+                                              log_target=True, reduction="batchmean") / T
+            (w * (0.5 * ce_m + 0.5 * kl_m)).backward()
+            ce, kl = ce + w * ce_m.detach(), kl + w * kl_m.detach()
+            del t_logits, s_logits
         torch.nn.utils.clip_grad_norm_(student.parameters(), 1.0)
         opt.step()
         sched.step()

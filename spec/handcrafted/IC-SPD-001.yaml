@@ -1,9 +1,10 @@
 # Stable authored contract; agent task/interface files remain maintained by hand.
 id: IC-SPD-001
 environment:
-  profile: gpu-torch
-  version: 1.0.0
+  profile: abench
+  version: 1.1.0
 resources:
+  pids: 2048
   budget_tier: budget
   hardware:
     reference: RTX 4090 24GB
@@ -106,7 +107,7 @@ oj:
       cifar10: 0
       cifar10_1: 1
     timeout_sec: 600
-    predict_cap_sec: 5
+    predict_cap_sec: 30
     tail_slack_sec: 3
     threads: 8
     gates:

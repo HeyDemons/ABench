@@ -46,13 +46,24 @@ Judgment report: `abstract1`, `S1` the claim under test, `S2` evidence from the 
 
 ## Automatic checks (`tools/validate_submission.py`)
 
-- the required LaTeXML classes and anchors are present;
-- headings must not contain: experiment, result, ablation, evaluation, assessment, metric, benchmark, leaderboard
+Format errors (the submission is not judged):
+
+- a required report file is missing, or `abench-case-id` names another case;
+- the "Changes relative to the anchor" list `<ol id="changes">` is missing or has too few items;
+- `<script>`, `<link>`, `<iframe>`, `<object>`, `<embed>`, `<base>` or non-allowlisted `<meta>`, or a reference to an
+  external resource; only html/svg/png/jpg/webp are allowed under `report/`;
+- `references.yaml` is not valid YAML, has no references list, or an entry has a missing, illegal or duplicate `id`.
+
+Recorded as `warnings` in the evaluation, not format errors:
+
+- missing LaTeXML classes or anchors, and duplicate element ids;
+- headings that contain: experiment, result, ablation, evaluation, assessment, metric, benchmark, leaderboard
   (case-insensitive, whole words, singular or plural);
-- no `<script>`, `<link>`, `<iframe>`, `<object>`, `<embed>`, `<base>` or non-allowlisted `<meta>`,
-  and no references to external resources; only html/svg/png/jpg/webp are allowed under `report/`;
-- each `references.yaml` entry has `id`, `title`, `year`, `used_for` and one of `arxiv`/`doi`/`url`; `arxiv` must be a quoted string, so that YAML does not turn something like `1412.6980` into a float and lose trailing zeros;
-  ids agree in both directions with the report's `bib.<id>`; every `#bib.` citation in the body has an entry.
+- a `references.yaml` entry without `title`, `year`, `used_for` or one of `arxiv`/`doi`/`url`; ids that do not agree
+  in both directions with the report's `bib.<id>`; a `#bib.` citation in the body without an entry.
+
+Give `arxiv` as a quoted string, so that YAML does not turn something like `1412.6980` into a float and lose
+trailing zeros.
 
 ## `references.yaml`
 

@@ -9,6 +9,7 @@ import time
 import uuid
 
 from containers import Docker, DockerError, DockerPathMissing
+from runtime.transport import ArchiveRejected
 from container_policy import create_options, verify_inspect, resources_for, host_scaled
 from runtime.cleanup import cleanup_objects, stop_container
 
@@ -79,6 +80,10 @@ class HostSoftEnvironment(AgentEnvironment):
             self.proxy.stop(); self.proxy = None
 
 class DockerAgentEnvironment(AgentEnvironment):
+    # Called with this run's Docker identity (daemon, run_label, agent, sidecar) as each part comes to exist; the runner
+    # records it in attempt.json, so that the containers of a runner that dies without cleaning up can be found.
+    on_identity = None
+
     def __init__(self, args, paths, oj, image, sidecar_image=None, policy=None, harness=None):
         self.args, self.host_paths, self.oj = args, paths, oj
         self.paths = dict(CONTAINER_PATHS)
@@ -91,6 +96,11 @@ class DockerAgentEnvironment(AgentEnvironment):
         self.label = f'{args.case}-{args.run_id}-{uuid.uuid4().hex[:8]}'
         self.labels = {'abench.run_id': args.run_id, 'abench.case': args.case}
         self.record = {'backend': 'docker', 'image_digest': image, 'run_label': self.label,'allocated_gpus':args.gpus}
+
+    def _announce(self, **identity):
+        self.identity = {**getattr(self, 'identity', {}), **identity}
+        if self.on_identity:
+            self.on_identity(dict(self.identity))
 
     def _volume(self, suffix):
         name = self.docker.volume('abench-' + uuid.uuid4().hex + '-' + suffix, self.label, self.labels)
@@ -142,6 +152,7 @@ class DockerAgentEnvironment(AgentEnvironment):
             ['python3','/control/egress_proxy.py','serve','--policy','/control/policy.json',
              '--socket','/socket/proxy.sock','--log','/tmp/egress.jsonl'],
             [*side_options,*(['-e','ABENCH_EGRESS_UPSTREAM'] if os.environ.get('ABENCH_EGRESS_UPSTREAM') else [])])
+        self._announce(sidecar=side)
         # Named volumes default root-owned; prepare the socket directory before dropping privilege.
         helper = self._create(self.image,['chown','1000:1000','/socket'],
             ['--network','none','--user','0:0','--mount',f'type=volume,src={sock},dst=/socket'])
@@ -162,6 +173,8 @@ class DockerAgentEnvironment(AgentEnvironment):
     def start(self):
         d = self.docker
         info = d.info()
+        # Before the first object exists: every object of this run carries the owner label, so the label finds them.
+        self._announce(daemon=(info.get('raw') or {}).get('ID'), run_label=self.label, agent=None, sidecar=None)
         self.record.update({k: info[k] for k in ('rootless', 'desktop', 'platform', 'resources_enforced')})
         resources = resources_for(self.oj)
         if os.environ.get('ABENCH_CALIBRATION_CPU') == '1':
@@ -199,6 +212,7 @@ class DockerAgentEnvironment(AgentEnvironment):
         self.mounts = mounts
         options = create_options(resources, self.args.gpus, network=net, mounts=mounts,docker_info=info)
         self.cid = self._create(self.image, ['sleep','infinity'], options)
+        self._announce(agent=self.cid)
         d.start(self.cid)
         self.record['inspect'] = verify_inspect(d.inspect(self.cid), image=self.image, network=net,
                                               mounts=mounts, resources=resources, gpus=self.args.gpus, image_id=d.inspect(self.image)['Id'],resources_enforced=info['resources_enforced'])
@@ -226,7 +240,7 @@ print(json.dumps(r))
         if not self.record['verified']:
             raise DockerError('container policy/probe verification failed: ' + json.dumps(self.record))
         if self.sidecar:
-            forward = d.exec(self.cid, ['sh','-c','python3 /abench/control/forwarder.py --socket /run/abench-egress/proxy.sock >/tmp/forwarder.log 2>&1 &'])
+            d.exec(self.cid, ['sh','-c','python3 /abench/control/forwarder.py --socket /run/abench-egress/proxy.sock >/tmp/forwarder.log 2>&1 &'])
             # Check socket availability before any paid authentication request.
             ready = False
             for _ in range(100):
@@ -318,12 +332,19 @@ print(json.dumps(r))
 
     def collect(self, native=()):
         self.prepare_collection()
-        d = self.docker
         target = self.host_paths['root'] / 'download'
-        self._download_artifact(self.cid,'/abench/workspace/submission',target / 'submission',max_bytes=32*1024**3)
+        submitted = self._download_artifact(self.cid,'/abench/workspace/submission',target / 'submission',
+                                            max_bytes=32*1024**3, keep_rejection=True)
+        if isinstance(submitted, dict) and submitted.get('rejected'):
+            # The submission itself breaks a transfer rule (a symlink, a duplicate, a size or member limit): it is
+            # collected as empty with the reason, so the run ends like any other. Transport errors still raise.
+            self.record['submission_rejected'] = submitted['rejected']
         # Download only declared artifacts, not arbitrary HOME/temp content.
         try:
-            self._download_artifact(self.cid,'/abench/workspace/.abench',target / '.abench')
+            retrieval = self._download_artifact(self.cid,'/abench/workspace/.abench',target / '.abench', keep_rejection=True)
+            if isinstance(retrieval, dict) and retrieval.get('rejected'):
+                # The agent-writable retrieval log directory breaks a transfer rule: an empty log, with the reason.
+                self.record['retrieval_log_rejected'] = retrieval['rejected']
         except DockerPathMissing:
             pass
         # The harness's own session transcripts (declared HOME directories only), bounded; evidence, never scored.
@@ -346,11 +367,14 @@ print(json.dumps(r))
         return {'submission':target / 'submission','retrieval_log':target / '.abench/retrieval_log.jsonl',
                 'egress_log':target / 'egress/egress.jsonl','native':target / 'native'}
 
-    def _download_artifact(self, container, source, destination, *, timeout=120, attempts=3, **limits):
+    def _download_artifact(self, container, source, destination, *, timeout=120, attempts=3, keep_rejection=False,
+                           **limits):
         """Retry transport failures after shutdown, committing only a complete validated archive.
 
         One deadline covers all attempts. Archive rejection and absent paths are final; a failed transfer
         cannot leave partial files for the next attempt or replace a previously collected artifact.
+        keep_rejection: an archive whose content is rejected (ArchiveRejected) is committed as an empty artifact with
+        result {'rejected': details}, receipt included, so recovery reads the same outcome instead of raising.
         """
         destination = Path(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -388,7 +412,14 @@ print(json.dumps(r))
                 staging = Path(raw) / 'artifact'
                 staging.mkdir()
                 try:
-                    result = self.docker.download(container, source, staging, timeout=remaining, **limits)
+                    try:
+                        result = self.docker.download(container, source, staging, timeout=remaining, **limits)
+                    except ArchiveRejected as error:
+                        if not keep_rejection:
+                            raise
+                        shutil.rmtree(staging)          # drop members extracted before the rejected one
+                        staging.mkdir()
+                        result = {'rejected': error.details()}
                 except DockerPathMissing:
                     raise
                 except DockerError:

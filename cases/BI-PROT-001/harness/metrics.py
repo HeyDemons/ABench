@@ -12,7 +12,8 @@ GATES: list = []
 
 
 def ids(reference: dict) -> list[str]:
-    return sorted(k[:-2] for k in reference if k.endswith("_y"))
+    # The few-shot labels (aNN_fs_y) are held-out inputs, not assays of their own.
+    return sorted(k[:-2] for k in reference if k.endswith("_y") and not k.endswith("_fs_y"))
 
 
 def RESAMPLE(reference: dict) -> list:          # noqa: N802  (bootstrap groups: each assay's mutants)

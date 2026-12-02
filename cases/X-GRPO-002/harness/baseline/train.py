@@ -24,6 +24,7 @@ from src import verify_math as V  # noqa: E402
 
 CHAT = "<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n"
 MODEL = "Qwen2.5-0.5B-Instruct"
+MICRO = 16                      # sequences per backward pass (of n_prompt x group = 128)
 
 
 def reward(kind: str, spec: dict, response: str) -> float:
@@ -51,7 +52,9 @@ def main():
     tok = AutoTokenizer.from_pretrained(f"{models}/{MODEL}")
     tok.padding_side = "left"
     model = AutoModelForCausalLM.from_pretrained(f"{models}/{MODEL}", torch_dtype=torch.bfloat16).to(dev)
-    model.gradient_checkpointing_enable()
+    # Non-reentrant checkpointing: with the base frozen and only LoRA trainable, the reentrant form returns block
+    # outputs without a grad_fn and backward fails.
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     lora.attach(model, 16, 32.0)
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr=2e-5, weight_decay=0.0)
@@ -78,14 +81,18 @@ def main():
             continue
         model.train()
         mask = (resp_ids != tok.pad_token_id).float()
-        full = seq
         attn = torch.cat([enc["attention_mask"], mask.long()], 1)
-        logits = model(full, attention_mask=attn).logits[:, enc["input_ids"].shape[1] - 1:-1].float()
-        lp = torch.gather(logits.log_softmax(-1), 2, resp_ids.unsqueeze(-1)).squeeze(-1)
         A = torch.tensor(adv, device=dev, dtype=torch.float32).unsqueeze(1)
-        loss = -(A * lp * mask).sum() / mask.sum().clamp(min=1)
+        start, denom = enc["input_ids"].shape[1] - 1, mask.sum().clamp(min=1)
         opt.zero_grad(set_to_none=True)
-        loss.backward()
+        # The loss over all sequences, summed over micro-batches: the gradient is the same as one pass, but the
+        # full-vocabulary log-probabilities of every sequence at once need more memory than a 48 GB card has.
+        for i in range(0, seq.shape[0], MICRO):
+            part = slice(i, i + MICRO)
+            logits = model(seq[part], attention_mask=attn[part]).logits[:, start:-1].float()
+            lp = torch.gather(logits.log_softmax(-1), 2, resp_ids[part].unsqueeze(-1)).squeeze(-1)
+            (-(A[part] * lp * mask[part]).sum() / denom).backward()
+            del logits, lp
         torch.nn.utils.clip_grad_norm_(params, 1.0)
         opt.step()
         if step % 10 == 0:

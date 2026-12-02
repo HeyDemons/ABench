@@ -31,7 +31,7 @@ PARAMS = {"eta_grid": ETA_GRID, "transfer_multipliers": list(MULTS), "steps": ST
           "widths": {"tune": 128, "check": 512, "target": 1024}, "tuning_tokens": TUNE_TOKENS,
           "train_shards": ["fineweb_train_000001.bin", "fineweb_train_000002.bin"]}
 HELD_OUT_KEYS = ["tokens"]
-PIPELINE = [{"stage": "protocol", "timeout": 3600 + 600, "finish_cap": 300, "tail_slack": 10, "threads": 8,
+PIPELINE = [{"stage": "protocol", "timeout": 7200 + 600, "finish_cap": 300, "tail_slack": 10, "threads": 8,
              "held_out": True, "models": False}]
 
 

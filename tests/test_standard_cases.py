@@ -27,6 +27,9 @@ SPECS = sorted((ROOT / "spec" / "standard_cases").glob("*.yaml"))
 FILLED_SPECS = sorted((ROOT / "spec" / "cases").glob("*.yaml"))     # built from the standard templates
 STANDARD = [p.stem for p in SPECS]
 CASES = STANDARD + [p.stem for p in FILLED_SPECS]
+# Slow tier: tests that run reference submissions through case pipelines end to end (minutes); make test-all.
+SLOW = unittest.skipUnless(os.environ.get("ABENCH_SLOW_TESTS") == "1",
+                           "slow tier (reference submissions through case pipelines end to end); set ABENCH_SLOW_TESTS=1")
 NUMPY_CASES = {"TC-FT-001": 1500, "DS-PIPE-002": 600, "RS-SEQ-001": 300, "GN-OGB-002": 1500,
                "PH-NO-001": 120, "U-LOOP-003": 200,
                # cases filled from the templates (spec/cases/)
@@ -151,6 +154,21 @@ def predict(state, task, rows):                # stand-in: the label named in th
     return out
 '''
 
+MODEL_DS_GBM = '''
+import numpy as np
+
+
+def fit(x, y, task, budget_seconds, seed):        # stand-in: least squares on the raw features
+    a = np.c_[np.nan_to_num(x), np.ones(len(x))]
+    return task, np.linalg.lstsq(a, y.astype(np.float64), rcond=None)[0]
+
+
+def predict(model, x):
+    task, w = model
+    p = np.c_[np.nan_to_num(x), np.ones(len(x))] @ w
+    return np.clip(p, 0.0, 1.0) if task == "classification" else p
+'''
+
 AGENT_X_PPO = '''
 import numpy as np
 
@@ -229,6 +247,7 @@ class StandardCaseFiles(unittest.TestCase):
 class NumpyCasesEndToEnd(unittest.TestCase):
     """Synthetic data → the case's own dev split → the shared stage runner → the case's metrics."""
 
+    @SLOW
     def test_selfcheck_path(self):
         only = set(filter(None, os.environ.get("ABENCH_TEST_CASES", "").split(",")))   # optional subset for quick runs
         for case, n in NUMPY_CASES.items():
@@ -304,8 +323,9 @@ class NumpyCasesEndToEnd(unittest.TestCase):
                 if case == "X-PPO-001":
                     self.assertLessEqual(m["max_samples_ratio"], 0.1 + 1e-9)
 
-    def judge(self, case: str, n: int) -> dict:
-        """oj_eval.evaluate_harness on synthetic frozen data with a throw-away key (paths redirected to a temp dir)."""
+    def judge(self, case: str, n: int, stand_in: dict | None = None, outputs: list | None = None) -> dict:
+        """oj_eval.evaluate_harness on synthetic frozen data with a throw-away key (paths redirected to a temp dir).
+        stand_in: {file: code} replacing files of the reference submission; outputs: the stage outputs sink."""
         import hidden_store
         import oj_eval
         from prepare.common import npz_bytes
@@ -325,20 +345,40 @@ class NumpyCasesEndToEnd(unittest.TestCase):
             oj["judge"]["device"] = "cpu"
             oj["judge"]["seeds"] = [1, 2]
             sub = copy_example(case, d / "sub")
+            for name, code in (stand_in or {}).items():
+                (sub / name).write_text(code)
             train_checkpoint(case, sub, d / "public")
-            return oj_eval.evaluate_harness(case, sub, key, oj, {})
+            return oj_eval.evaluate_harness(case, sub, key, oj, {}, outputs=outputs)
 
     def test_judge_path(self):
-        """A checkpoint case (two runs of the same checkpoint: the protocol, not the training)."""
-        rec = self.judge("TC-FT-001", 1200)
+        """A checkpoint case (two runs of the same checkpoint: the protocol, not the training). The judge keeps what
+        the stages returned, per seed run, for the judge outputs file."""
+        outputs = []
+        rec = self.judge("TC-FT-001", 1200, outputs=outputs)
         self.assertEqual(rec["verdict"], "evaluated", rec)
         self.assertTrue(rec["metrics"]["valid"])
         self.assertEqual(rec["n_seeds"], 2)
         self.assertIsNotNone(rec.get("primary_ci95"))
+        self.assertEqual([(o["tag"], o["seed_index"], o["seed"], o["status"]) for o in outputs],
+                         [("submission", 0, 1, "ok"), ("submission", 1, 2, "ok")])
+        pred = outputs[0]["outputs"]["predict"]["pred"]
+        self.assertEqual(len(pred["values"]), pred["shape"][0])
+        self.assertEqual(pred["sha256"], outputs[1]["outputs"]["predict"]["pred"]["sha256"])   # the same checkpoint
+        self.assertEqual(list(outputs[0]["outputs"]), ["predict"])          # stage outputs only: never the labels
+        self.assertEqual(list(outputs[0]["outputs"]["predict"]), ["pred"])
 
     def test_judge_path_trains(self):
-        """A judge_trains case with pre-timed held-out inputs and a baseline trained alongside (DS-GBM-001)."""
-        rec = self.judge("DS-GBM-001", 400)
+        """A judge_trains case with pre-timed held-out inputs and a baseline trained alongside (DS-GBM-001): the
+        protocol, with a fast stand-in learner instead of the reference submission."""
+        outputs = []
+        self.check_judge_trains(self.judge("DS-GBM-001", 400, stand_in={"model.py": MODEL_DS_GBM}, outputs=outputs))
+        self.assertEqual(sorted({(o["tag"], o["status"]) for o in outputs}), [("baseline", "ok"), ("submission", "ok")])
+
+    @SLOW
+    def test_judge_path_trains_reference_submission(self):
+        self.check_judge_trains(self.judge("DS-GBM-001", 400))
+
+    def check_judge_trains(self, rec: dict) -> None:
         self.assertEqual(rec["verdict"], "evaluated", rec)
         self.assertTrue(rec["metrics"]["valid"], rec["metrics"])
         self.assertEqual(rec["metrics"]["n_datasets"], 20)

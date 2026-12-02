@@ -8,11 +8,11 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / 'tools'
 sys.path.insert(0,str(TOOLS))
 # Stable Python entrypoints used by operators and existing tests.
-from agents.workspace import (sha256_bytes, sha256_file, now, make_readonly, make_writable,
+from agents.workspace import (sha256_bytes, sha256_file, now, make_readonly, make_writable,  # noqa: F401
     validate_hidden_key, view_rel, build_agent_view, agent_env, agent_prompt, paper_index_info,
-    filtered_paper_index, collect_retrieval_log, collect_submission)
-from agents.trajectory import summarize_stream
-from runtime.process import GpuMeter, budget_check, run_agent
+    filtered_paper_index, stage_paper_index, cached_paper_index, collect_retrieval_log, collect_submission)
+from agents.trajectory import summarize_stream  # noqa: F401
+from runtime.process import GpuMeter, budget_check, run_agent  # noqa: F401
 
 def run(args):
     from agents.runner import run as execute
@@ -53,6 +53,9 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--papers-index", help="SQLite index from tools/paper_search/build_paper_index.py "
                                            "(default: $ABENCH_PAPERS_INDEX or ~/.abench/papers/current.sqlite)")
+    ap.add_argument("--allow-no-papers", action="store_true",
+                    help="development only: start a model session although no paper index is installed, so the agent "
+                         "has no offline paper search (refused under ABENCH_STRICT=1)")
     ap.add_argument("--models-dir", help="frozen pretrained files for cases that declare data.models_dir "
                                          "(default: the path in oj.yaml)")
     a = ap.parse_args(argv)

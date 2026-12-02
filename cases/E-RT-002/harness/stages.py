@@ -7,7 +7,7 @@ One stage, "rollout" (no pretrained models):
   finish  for each injected latency of DELAYS control steps and each held-out initial state, one episode of
           libero_eval.run_async (the planner sees observations, the controller executes actions; they communicate only
           through requests and chunks); per episode: success, steps, plans, planning time, effective delay; and the
-          numbers stored in checkpoint/                                                                (≤ 5,400 s)
+          numbers stored in checkpoint/                                                               (≤ 10,800 s)
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ MAX_PARAMS = 100_000_000
 PARAMS = {"suite": SUITE, "delays_steps": list(DELAYS), "control_hz": LE.CONTROL_HZ, "max_steps": LE.MAX_STEPS[SUITE],
           "settle_steps": LE.SETTLE, "max_checkpoint_numbers": MAX_PARAMS}
 HELD_OUT_KEYS = ["init_states", "init_len", "task_id"]
-PIPELINE = [{"stage": "rollout", "timeout": 600 + 5400, "finish_cap": 5400, "tail_slack": 30, "threads": 8,
+PIPELINE = [{"stage": "rollout", "timeout": 600 + 10800, "finish_cap": 10800, "tail_slack": 30, "threads": 8,
              "held_out": True, "models": False}]
 
 

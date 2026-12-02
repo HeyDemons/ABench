@@ -22,8 +22,8 @@ references:
     Ré
   year: 2023
   arxiv: '2312.04927'
-  used_for: MQAR task
-  code_location: null
+  used_for: MQAR task; short convolutions as the recall aid for linear-attention mixers
+  code_location: 'mixer.py: Mixer.conv'
 - id: schlag2021fastweights
   title: Linear Transformers Are Secretly Fast Weight Programmers
   authors: Imanol Schlag, Kazuki Irie and Jürgen Schmidhuber

@@ -16,11 +16,15 @@ LOG_MAX_BYTES = 64 * 1024**2      # a stage log only feeds the record's tails; o
 
 
 class DockerStageLauncher:
-    def __init__(self, image, resources, *, gpus=None, locked=False, docker=None, run_id=None):
+    def __init__(self, image, resources, *, gpus=None, locked=False, docker=None, run_id=None, owner=None, case=None):
         self.image, self.resources, self.gpus, self.locked = image, resources, gpus, locked
         self.lock = 'published' if locked else None
-        # The agent run's id, so `abench gc --run-id` also finds this run's judge objects.
+        # The agent run's id, so `abench gc --run-id` also finds this run's judge objects. The run's owner label (its
+        # agent containers' abench.run) and case: run ids repeat across cases, so agents.recovery.reap_orphan finds the
+        # objects of a judge that died while judging by abench.judge_owner alone.
         self.labels = {'abench.run_id': run_id} if run_id else {}
+        if owner:
+            self.labels.update({'abench.judge_owner': owner, **({'abench.case': case} if case else {})})
         self.docker = docker or Docker()
         self.docker_info = self.docker.info()
         self.resources = host_scaled(self.resources, self.docker_info)
@@ -37,7 +41,7 @@ class DockerStageLauncher:
         self.hardware_matches = self._hardware_matches()
 
     @classmethod
-    def for_case(cls, oj, *, gpus=None, image=None, run_id=None):
+    def for_case(cls, oj, *, gpus=None, image=None, run_id=None, owner=None, case=None):
         from images import resolve_image
         image = image or os.environ.get('ABENCH_JUDGE_IMAGE')
         # The case's pinned profile version, not merely the current definition of the profile.
@@ -60,7 +64,7 @@ class DockerStageLauncher:
         cpu_override = os.environ.get('ABENCH_CALIBRATION_CPU') == '1' and int(resources.get('gpus',0)) > 0
         if cpu_override:
             resources = {**resources,'gpus':0}
-        launcher = cls(reference, resources, gpus=gpus, locked=locked, run_id=run_id)
+        launcher = cls(reference, resources, gpus=gpus, locked=locked, run_id=run_id, owner=owner, case=case)
         if not locked:
             from images import local_lock
             entry = local_lock(profile, platform=launcher.platform)

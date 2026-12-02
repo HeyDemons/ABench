@@ -78,6 +78,10 @@ def policy_for_case(oj: dict[str, Any], harness: str, endpoint: dict | None = No
     if endpoint:
         official = list((p.get("harness_allow") or {}).get(harness) or [])
         allow = [h for h in allow if h not in official] + [endpoint["host"]]
+        if harness == 'codex' and endpoint.get('auth') == 'chatgpt':
+            allow += ['auth.openai.com']  # CLI refreshes the cached ChatGPT login when needed
+        if harness == 'agy' and endpoint.get('auth') == 'antigravity':
+            allow += official             # the subscription's own exact hosts (token refresh, model API), not replaced
     return {"model_endpoint": endpoint, "policy_version": p["schema"], "policy_sha256": hashlib.sha256(POLICY_PATH.read_bytes()).hexdigest(),
             "ports": [int(x) for x in p.get("ports") or [443]], "allow": allow,
             "deny": list(p.get("deny") or []), "case_deny": sorted(set(case_deny)), "case_source_hosts": src_hosts}

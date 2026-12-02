@@ -65,7 +65,7 @@ def read_images(b: bytes) -> dict:
     f = io.BytesIO(b)
     out = {}
     for _ in range(struct.unpack("<Q", f.read(8))[0]):
-        iid = struct.unpack("<i", f.read(4))[0]
+        struct.unpack("<i", f.read(4))  # image id, unused
         q = struct.unpack("<4d", f.read(32))
         t = struct.unpack("<3d", f.read(24))
         cid = struct.unpack("<i", f.read(4))[0]

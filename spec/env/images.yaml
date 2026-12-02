@@ -3,7 +3,7 @@ schema: abench.images/v1
 # their case's profile image: each harness CLI is a bundle mounted at run time (tools/harness_bundles.py), not an
 # image. Published digests: images.lock.yaml, keyed name@version.
 namespace: ghcr.io/huicir/abench
-# Node.js runtime of every harness bundle (DSH and ZCode need Node 24).
+# Node.js runtime of the npm and source-built harness bundles (DSH and ZCode need Node 24).
 node: 24.14.0
 # Harness CLIs, one bundle each. Adapters (tools/agents) read their version from here and set each CLI's environment
 # when they start it.
@@ -29,36 +29,30 @@ harnesses:
       tag: v3.15.1
       commit: aac4755666d09fdcd70272fcf063c077a639015f
       pnpm: 10.33.2
+  agy:
+    # Antigravity CLI: a prebuilt Linux binary, not an npm package, so its bundle has no Node.js. The vendor's update
+    # manifest serves only the latest build: the bundle pins this versioned archive and its member by SHA-256.
+    version: 1.5.16
+    download:
+      url: https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.16-5250855658717184/linux-x64/cli_linux_x64.tar.gz
+      sha256: 9bdab234d06bad1a61be2321072652eb06be78baff1acbfae47331da5a090abc
+      member: antigravity
+      member_sha256: 05245f4346d16b679fd059a73081af0161607a76b4a164642bd007430934e785
+      platform: linux/amd64
 images:
+  abench:
+    name: abench
+    platforms:
+    - linux/amd64
+  abench-lerobot:
+    name: abench-lerobot
+    platforms:
+    - linux/amd64
   cpu-sci:
     name: cpu-sci
     platforms:
     - linux/amd64
     - linux/arm64
-  gpu-torch:
-    name: gpu-torch
-    platforms:
-    - linux/amd64
-  gpu-torch-hf:
-    name: gpu-torch-hf
-    platforms:
-    - linux/amd64
-  gpu-torch-diffusion:
-    name: gpu-torch-diffusion
-    platforms:
-    - linux/amd64
-  gpu-torch-sim:
-    name: gpu-torch-sim
-    platforms:
-    - linux/amd64
-  gpu-torch-cuda-dev:
-    name: gpu-torch-cuda-dev
-    platforms:
-    - linux/amd64
-  pro-h100:
-    name: pro-h100
-    platforms:
-    - linux/amd64
   egress:
     name: egress
     version: 1.0.0

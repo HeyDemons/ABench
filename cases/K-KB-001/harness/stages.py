@@ -25,9 +25,10 @@ CASE = "K-KB-001"
 PARAMS = {"input_kinds": list(KB.INPUT_KINDS), "atol": KB.ATOL, "rtol": KB.RTOL, "warmup": KB.WARMUP, "reps": KB.REPS,
           "seed_columns": list(KB.SEED_COLS)}
 HELD_OUT_KEYS = ["seeds"]                      # (n_problems, 7): weights, native, normal, scaled, sparse, large, post_timing
-PIPELINE = [{"stage": "reference", "timeout": 60, "finish_cap": 3000, "tail_slack": 10, "threads": 8,
+# The reference stage times nothing; its timeout bounds the whole stage, so it must cover the finish cap.
+PIPELINE = [{"stage": "reference", "timeout": 3300, "finish_cap": 3000, "tail_slack": 10, "threads": 8,
              "held_out": True, "models": False},
-            {"stage": "bench", "timeout": 900, "finish_cap": 2400, "tail_slack": 10, "threads": 8,
+            {"stage": "bench", "timeout": 900 + 2400, "finish_cap": 2400, "tail_slack": 10, "threads": 8,
              "held_out": True, "models": False}]
 
 _SNAP: dict = {}

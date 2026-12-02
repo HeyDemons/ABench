@@ -11,7 +11,7 @@ import secrets
 import subprocess
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from catalog import ROOT, catalog_errors, distribution, freeze_suite, load_catalog, select_cases, suite_cases, suite_definition
@@ -121,7 +121,7 @@ def doctor() -> int:
                                 'probe_policy': 'only probe a GPU with no active compute users'}
         from images import resolve_image
         try:
-            image = resolve_image('cpu-sci', allow_unlocked=True)
+            image = resolve_image('abench', allow_unlocked=True)
             probe = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--user', '1000:1000', '--cap-drop', 'ALL',
                                     '--security-opt', 'no-new-privileges', image, 'python3', '-c',
                                     'import socket; print(socket.if_nameindex())'], capture_output=True, text=True, timeout=60)
@@ -131,7 +131,7 @@ def doctor() -> int:
         # Run real transport/cgroup/GPU probes when a locally built or locked image exists.
         try:
             from runtime.probe import probe
-            checks['runtime_probe'] = probe(resolve_image('cpu-sci', allow_unlocked=True))
+            checks['runtime_probe'] = probe(resolve_image('abench', allow_unlocked=True))
         except (ValueError, RuntimeError, subprocess.SubprocessError) as error:
             checks['runtime_probe'] = {'passed': False, 'detail': str(error)}
         lock_check = subprocess.run([sys.executable, str(ROOT / 'tools/images.py'), 'verify'], capture_output=True, text=True, timeout=30)
@@ -144,7 +144,7 @@ def doctor() -> int:
     if checks['docker']['available'] and idle:
         try:
             from images import resolve_image
-            image = resolve_image('cpu-sci', allow_unlocked=True)
+            image = resolve_image('abench', allow_unlocked=True)
             gpu_args = gpu_options([idle['index']], info)
             r = subprocess.run(['docker', 'run', '--rm', '--network', 'none', *gpu_args, image,
                                 'nvidia-smi', '--query-gpu=uuid', '--format=csv,noheader'], capture_output=True, text=True, timeout=30)
@@ -162,15 +162,72 @@ def doctor() -> int:
     checks['supported_cases'] = supported
     checks['skipped_cases'] = skipped
     checks['resource_tiers'] = sorted({r['resource_tier'] for r in load_catalog() if r['id'] in supported})
-    checks['ready_for_scoring'] = bool(checks['docker']['available'] and checks.get('image_lock', {}).get('passed')
+    from strictness import policy_name, strict
+    checks['lock_policy'] = policy_name()        # development: the image lock is reported, not required
+    checks['ready_for_scoring'] = bool(checks['docker']['available'] and (checks.get('image_lock', {}).get('passed') or not strict())
                                       and checks.get('network_none', {}).get('passed') and checks['paper_index']['passed'])
     emit(checks)
     return 0 if checks['docker']['available'] and all(checks['dependencies'].values()) else 1
 
 
-def judge_run(argv: list[str]) -> int:
+def rejudge_archive_root() -> Path:
+    """Host-side archive of evaluations replaced by `abench judge --rejudge` (never inside a run directory, where a
+    re-judged record must look like a normal run's): $ABENCH_REJUDGE_ARCHIVE, default ~/.abench/rejudge-archive."""
+    return Path(os.environ.get('ABENCH_REJUDGE_ARCHIVE') or Path.home() / '.abench/rejudge-archive').expanduser()
+
+
+def archive_rejudged(run: Path, record: dict, previous: dict, evaluation: dict, reason: str) -> dict:
+    """Replace a run's final evaluation.json by its re-judged record, keeping the previous one in the host-side
+    archive: <root>/<case>/<run id>/evaluation-<n>.json (private, 0600) and a line of index.jsonl with the reason, the
+    time and both verdicts. The previous record is copied (the archive may be on another filesystem) before the new
+    one replaces it atomically, so evaluation.json never goes missing and a failed copy changes nothing in the run."""
+    import hashlib
+    from agents.lifecycle import atomic_json, host_name
+    out = run / 'evaluation.json'
+    current = out.read_bytes()
+    if json.loads(current) != previous:
+        raise ValueError('evaluation record changed during judging')
+    case, run_id = record.get('case_id') or record.get('case'), record.get('run_id') or run.name
+    if not all(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', str(part or '')) for part in (case, run_id)):
+        raise ValueError(f'cannot archive the evaluation of case {case!r}, run {run_id!r}')
+    directory = rejudge_archive_root() / case / run_id
+    for level in (directory.parent.parent, directory.parent, directory):
+        level.mkdir(parents=True, exist_ok=True, mode=0o700)
+    name = f'evaluation-{len(list(directory.glob("evaluation-*.json"))) + 1}.json'
+    archived = directory / name
+    descriptor = os.open(archived, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, 'wb') as stream:
+            stream.write(current)
+            stream.flush()
+            os.fsync(stream.fileno())
+        atomic_json(out, evaluation)
+    except BaseException:
+        try:
+            kept = out.read_bytes() == current
+        except OSError:
+            kept = False
+        if kept:                                  # the run keeps its previous evaluation: nothing is archived
+            archived.unlink(missing_ok=True)      # (once replaced, e.g. Ctrl-C just after, the copy is its only one)
+        raise
+    line = {'archived_at': time.time(), 'record': name, 'reason': reason, 'run': str(run), 'case_id': case,
+            'run_id': run_id, 'previous_verdict': previous.get('verdict'), 'previous_scorable': previous.get('scorable'),
+            'previous_sha256': hashlib.sha256(current).hexdigest(), 'verdict': evaluation.get('verdict'),
+            'host': host_name()}
+    descriptor = os.open(directory / 'index.jsonl', os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(descriptor, 'a', encoding='utf-8') as stream:
+        stream.write(json.dumps(line, ensure_ascii=False) + '\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    return line
+
+
+def judge_run(argv: list[str], *, locked: bool = False, by: str = 'abench judge') -> int:
     """Complete deferred judging, or judge again after the infrastructure failed judging, while preserving
-    immutable final records and original agent restrictions."""
+    immutable final records and original agent restrictions. Judging holds the run lock, as the runner does, so that
+    a live judge is never reaped (agents.recovery.reap_orphan); locked=True: the caller (abench recover) holds it.
+    Every attempt on a run directory (one with agent_run.json), refused or failed ones included, is recorded in its
+    judge_log.jsonl (by: who judges), and the evaluation.json it writes names its entry."""
     ap = argparse.ArgumentParser(prog='abench judge')
     ap.add_argument('--run', required=True)
     ap.add_argument('--hidden-key-file', default=str(Path.home() / '.abench/hidden.key'))
@@ -178,32 +235,66 @@ def judge_run(argv: list[str]) -> int:
     ap.add_argument('--gpus')
     ap.add_argument('--image')
     ap.add_argument('--rejudge', metavar='REASON',
-                    help='judge a final evaluation again (e.g. after a judge rule changed); it is archived as '
-                         'evaluation.superseded-N.json and the new record names it and the reason')
+                    help='judge a final evaluation again (e.g. after a judge rule changed): the new evaluation.json is '
+                         'a normal record, and the previous one moves to the host-side archive (ABENCH_REJUDGE_ARCHIVE, '
+                         'default ~/.abench/rejudge-archive/CASE/RUN_ID/) with the reason. A failed re-judge keeps the '
+                         'previous evaluation in place and exits with status 2')
     args = ap.parse_args(argv)
     run = Path(args.run).expanduser().resolve()
+    if not locked:
+        if not run.is_dir():
+            raise ValueError(f'run directory not found: {run}')
+        from contextlib import ExitStack
+        from agents.recovery import run_lock
+        with ExitStack() as held:
+            try:
+                held.enter_context(run_lock(run))
+            except BlockingIOError:
+                raise ValueError(f'{run} is in use: its run lock is held by its runner, a recovery or another judge; '
+                                 'wait for it or stop it first') from None
+            return judge_run(argv, locked=True, by=by)
+    from judge_log import NoAttempt, start_attempt
+    # The start line is written before anything can fail; a directory that is not a run gets no log, and a log that
+    # cannot be written never stops judging (start_attempt warns).
+    log = (start_attempt(run, by=by, backend=args.backend, gpus=args.gpus, rejudge=args.rejudge)
+           if (run / 'agent_run.json').is_file() and not (run / 'agent_run.json').is_symlink() else NoAttempt())
+    with log:
+        return _judge_locked(args, run, log)
+
+
+def _judge_locked(args, run: Path, log) -> int:
+    """judge_run once the run lock is held; log: its judge_log.JudgeAttempt (or NoAttempt)."""
     out = run / 'evaluation.json'
     previous = archive = None
+    rejudging = False
     if out.is_symlink():
         raise ValueError('evaluation record must not be a symlink')
     if out.exists():
         from agents.errors import retryable_judge_failure
-        previous = json.loads(out.read_text())
+        import hashlib
+        raw = out.read_bytes()
+        previous = json.loads(raw)
+        log.note(previous_evaluation={'sha256': hashlib.sha256(raw).hexdigest(), 'verdict': previous.get('verdict'),
+                                      'judge_attempt': (previous.get('judge_attempt') or {}).get('id')})
         if previous.get('verdict') == 'not_evaluated':
             archive = run / 'evaluation.deferred.json'
         elif retryable_judge_failure(previous):
             # Judging failed on the infrastructure: judge the collected submission again, keeping the failure.
             archive = run / f'evaluation.judge-error-{len(list(run.glob("evaluation.judge-error-*.json"))) + 1}.json'
         elif args.rejudge:
-            archive = run / f'evaluation.superseded-{len(list(run.glob("evaluation.superseded-*.json"))) + 1}.json'
+            rejudging = True        # the final record moves to the host-side archive (archive_rejudged)
         else:
             raise ValueError(f'evaluation record already exists and is immutable: {out}')
-        if archive.exists() or archive.is_symlink():
+        if archive is not None and (archive.exists() or archive.is_symlink()):
             raise ValueError(f'evaluation archive already exists: {archive}')
+        if archive is not None:
+            log.note(archives_previous_as=archive.name)
     agent_path = run / 'agent_run.json'
     if agent_path.is_symlink() or not agent_path.is_file():
         raise ValueError('agent_run.json must be a regular file')
     record = json.loads(agent_path.read_text())
+    log.case = record.get('case_id') or record.get('case')
+    log.note(case_id=log.case, run_id=record.get('run_id') or run.name)
     mode = record.get('run_mode')
     if mode not in ('benchmark', 'smoke'):
         raise ValueError('agent record has no supported run_mode')
@@ -215,23 +306,57 @@ def judge_run(argv: list[str]) -> int:
     if not expected or expected != oj_eval.tree_hash(submission):
         raise ValueError('collected submission differs from agent_run.json tree hash')
     from catalog import check_run_lock
-    check_run_lock(record)
+    drift = []
+    contract = check_run_lock(record, drift=drift)
     sandbox = record.get('sandbox') or {}
     backend = args.backend or sandbox.get('backend') or ('docker' if record.get('isolation') == 'container' else 'host')
     if backend == 'host' and mode != 'smoke':
         raise ValueError('host judging requires the original run to be smoke')
-    key = validate_hidden_key(args.hidden_key_file) if mode == 'benchmark' else None
     gpus = args.gpus if args.gpus is not None else sandbox.get('allocated_gpus')
+    from judge_log import gpu_list
+    log.note(backend=backend, gpus=gpu_list(gpus), run_mode=mode)        # as resolved from the run's record
+    from jobs import gpu_lease
     from runtime.cleanup import sigterm_interrupts
-    with sigterm_interrupts():          # jobs stop a re-judge with SIGTERM; its judge containers are still removed
-        evaluation = oj_eval.evaluate(record.get('case_id') or record.get('case'), submission, key, mode,
-                                      backend=backend, gpus=gpus, image=args.image,
-                                      run_id=record.get('run_id') or run.name)
-    apply_agent_attestation(evaluation, record)
+    from agents.recovery import judging_started, note_judging
+    # The judge containers carry the run's owner label; attempt.json records this judging (and its judge log entry)
+    # until it ends.
+    owner = sandbox.get('run_label') if backend == 'docker' else None
+    judging = dict(judging_started(owner), **({'judge_attempt': log.id} if log.id else {})) if owner else None
+    try:
+        if judging:
+            note_judging(run, judging)
+        key = validate_hidden_key(args.hidden_key_file) if mode == 'benchmark' else None   # SystemExit when unusable
+        # The GPUs the judge containers get are leased like a job's (jobs.gpu_lease) until they are removed.
+        with gpu_lease(gpus), sigterm_interrupts():   # jobs stop a re-judge with SIGTERM; its containers are still removed
+            evaluation = oj_eval.evaluate(record.get('case_id') or record.get('case'), submission, key, mode,
+                                          backend=backend, gpus=gpus, image=args.image,
+                                          run_id=record.get('run_id') or run.name, oj=contract, owner=owner,
+                                          outputs=log.outputs)
+    except (Exception, SystemExit) as error:
+        if not args.rejudge:
+            raise
+        # Status 2, unlike 1 (judged, with a verdict other than evaluated); evaluation.json and the run's other files
+        # stay byte for byte, and only its judge log gains the attempt (and judge_outputs-<attempt>.json if a stage ran).
+        raise RuntimeError(f're-judge failed; the run keeps its evaluation: {type(error).__name__}: {error}') from error
+    finally:
+        if judging:
+            note_judging(run, dict(judging, finished_at=time.time()))
+    if drift:
+        evaluation['contract_drift'] = drift
+    from agents.runner import name_collection_rejection
+    name_collection_rejection(evaluation, record)
+    apply_agent_attestation(evaluation, record, run=run)
     evaluation['agent_run_sha256'] = sha256_file(agent_path)
-    if args.rejudge and archive is not None and archive.name.startswith('evaluation.superseded-'):
-        evaluation['supersedes'] = {'record': archive.name, 'verdict': previous.get('verdict'), 'reason': args.rejudge}
+    log.link(evaluation)                    # judge_attempt, and judge_outputs if a stage ran
     text = json.dumps(evaluation, ensure_ascii=False, indent=2) + '\n'
+    if rejudging:
+        # A normal-looking record in the run (hard rule 4); the replaced one is kept outside it.
+        line = archive_rejudged(run, record, previous, evaluation, args.rejudge)
+        log.recorded(out, evaluation)
+        log.note(archived_previous={'record': line['record'], 'host': line['host'],
+                                    'directory': str(rejudge_archive_root() / line['case_id'] / line['run_id'])})
+        emit(evaluation)
+        return 0 if evaluation.get('verdict') in ('evaluated', 'judge_pending', 'smoke_unscored') else 1
     if previous is not None:
         # Preserve the placeholder or failed judging, and never overwrite an existing archive or final evaluation.
         if json.loads(out.read_text()) != previous:
@@ -240,6 +365,7 @@ def judge_run(argv: list[str]) -> int:
         out.unlink()
     with out.open('x', encoding='utf-8') as target:
         target.write(text)
+    log.recorded(out, evaluation)
     emit(evaluation)
     return 0 if evaluation.get('verdict') in ('evaluated', 'judge_pending', 'smoke_unscored') else 1
 
@@ -267,8 +393,8 @@ def calibrate(argv: list[str]) -> int:
         ap.error('Pro calibration needs the audit workflow on an exclusive 4 x H100 node')
     data = row['oj'].get('data') or {}
     if not re.fullmatch(r'[0-9a-f]{64}', str((data.get('hidden') or {}).get('sha256_plain', ''))):
-        tool = 'tools/prepare_ic_spd.py' if args.case == 'IC-SPD-001' else f'tools/prepare/run.py --case {args.case}'
-        ap.error(f'{args.case} has no frozen data in this checkout; prepare it first: python3 {tool} --raw-dir RAW '
+        ap.error(f'{args.case} has no frozen data in this checkout; prepare it first: python3 tools/prepare/run.py '
+                 f'--case {args.case} --raw-dir RAW '
                  '--key-file KEY (or ABENCH_ALLOW_SYNTHETIC=1 ... --synthetic N for an unscored plumbing check)')
     key = Path(args.hidden_key_file).expanduser().resolve()
     if not key.is_file():
@@ -291,7 +417,7 @@ def calibrate(argv: list[str]) -> int:
         env['ABENCH_JUDGE_DEVICE'] = 'cpu'
     command = ['--case', args.case, '--agent', 'oracle', '--backend', args.backend, '--hidden-key-file', str(key),
                '--result-root', str(ROOT / 'runs'), '--run-id', run_id, '--network', 'none', '--device',
-               args.device or config.get('device') or row['oj'].get('judge', {}).get('device', 'cpu')]
+               validation_device]
     if args.gpus:
         command += ['--gpus', args.gpus]
     if args.allow_nonreference_gpu:
@@ -335,11 +461,16 @@ def prepare_command(argv: list[str]) -> int:
                             run_id=args.run_id, log=lambda line: print(line, file=sys.stderr, flush=True), jobs=args.jobs)
     emit({'suite': suite, 'status': dict(Counter(r['status'] for r in results)),
           'needs_operator': {r['case']: r['reason'] for r in results if r['status'] != 'done'}, 'cases': results})
-    return int(any(r['status'] == 'failed' for r in results))
+    return int(any(r['status'] != 'done' for r in results))
+
+
+JOB_FAILURE_STATES = ('failed', 'scheduler_error')      # entry states that make `abench jobs` exit with 1
 
 
 def jobs_command(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog='abench jobs')
+    ap = argparse.ArgumentParser(prog='abench jobs', epilog='Exit status 1 when an entry ends as ' +
+                                 ' or '.join(JOB_FAILURE_STATES) + '; otherwise 0, e.g. with completed, skipped, '
+                                 'awaiting_judge, provider_error, judge_failed or pending entries.')
     sub = ap.add_subparsers(dest='action', required=True)
     run = sub.add_parser('run')
     add_filters(run)
@@ -363,6 +494,10 @@ def jobs_command(argv: list[str]) -> int:
             p.add_argument('--provider-concurrency', type=int)
             p.add_argument('--allow-shared-gpu', action='store_true', default=None)
             p.add_argument('--allow-nonreference-gpu', action='store_true', default=None)
+            p.add_argument('--retry-skipped', action='store_true',
+                           help="check entries skipped for this machine's hardware or GPU options again (by default "
+                                'they stay skipped, since their case may have run in another job meanwhile); entries '
+                                'skipped for a missing credential or the GPU-hour cap are always checked again')
     args, extra = ap.parse_known_args(argv)
     if args.action == 'run':
         rows, suite = selected(args)
@@ -388,6 +523,10 @@ def jobs_command(argv: list[str]) -> int:
         doc = jobs.plan(rows, agents, models, args.attempts, allow_nonreference=args.allow_nonreference_gpu,
                         order=args.order, allow_shared=args.allow_shared_gpu, pairs=pairs, cpu_count=daemon_cpus)
         doc['skipped_combinations'] = incompatible
+        from agents.base import provider_tools_allowed
+        # ABENCH_ALLOW_PROVIDER_TOOLS is read once, here: the job's runs, its resumes and its run paths follow the document
+        if provider_tools_allowed():
+            doc['provider_tools'] = 'allowed'
         doc.update(id=args.job_id or time.strftime('%Y%m%d-%H%M%S-') + secrets.token_hex(3), suite=suite,
                    created_at=time.time(), runner_options=extra, allow_nonreference_gpu=args.allow_nonreference_gpu,
                    allow_shared_gpu=args.allow_shared_gpu, max_gpu_hours=args.max_gpu_hours, retries=args.retries, n_concurrent=args.n_concurrent, provider_concurrency=args.provider_concurrency)
@@ -402,25 +541,40 @@ def jobs_command(argv: list[str]) -> int:
                            retries=args.retries, runner_options=extra, allow_nonreference=args.allow_nonreference_gpu,
                            allow_shared=args.allow_shared_gpu, provider_concurrency=args.provider_concurrency)
     else:
+        if extra:          # runner options belong to `jobs run`; resume reuses the ones the job recorded
+            ap.error(f'unexpected options for jobs {args.action}: ' + ' '.join(extra))
         path = Path(args.job)
         if not path.is_file():
             path = ROOT / 'jobs' / args.job / 'job.json'
         doc = jobs.load(path)
         if args.action == 'resume':
             suite_cases(doc['suite'], only={e['case'] for e in doc['entries']})
+            from agents.base import PROVIDER_TOOLS_ENV, provider_tools_allowed
+            if provider_tools_allowed() != (doc.get('provider_tools') == 'allowed'):
+                print(f"note: {PROVIDER_TOOLS_ENV} is ignored on resume; job {doc['id']} runs with provider-side tools "
+                      f"{'on' if doc.get('provider_tools') == 'allowed' else 'off'}, as it was created", file=sys.stderr)
             if args.allow_shared_gpu is not None:
                 doc['allow_shared_gpu'] = args.allow_shared_gpu
             if args.allow_nonreference_gpu is not None:
                 doc['allow_nonreference_gpu'] = args.allow_nonreference_gpu
+            kept = [e for e in doc['entries'] if e['state'] == 'skipped' and not jobs.transient_skip(e)]
+            if kept and not args.retry_skipped:
+                by_reason = defaultdict(list)
+                for e in kept:
+                    by_reason[e.get('skip_reason') or 'no reason recorded'].append(e['case'])
+                print(f"note: {len(kept)} skipped entr{'y stays' if len(kept) == 1 else 'ies stay'} skipped, since "
+                      f"{'its case' if len(kept) == 1 else 'their cases'} may have run in another job meanwhile ("
+                      + '; '.join(f"{reason}: {', '.join(sorted(set(cases)))}" for reason, cases in by_reason.items())
+                      + f"); `abench jobs resume {args.job} --retry-skipped` checks {'it' if len(kept) == 1 else 'them'} "
+                      'again', file=sys.stderr)
             doc = jobs.execute(doc, path, concurrency=args.n_concurrent or doc.get('n_concurrent', 1), max_gpu_hours=doc.get('max_gpu_hours'),
                                retries=doc.get('retries', 1), runner_options=doc.get('runner_options'),
                                allow_nonreference=doc.get('allow_nonreference_gpu', False), allow_shared=doc.get('allow_shared_gpu', False),
-                               provider_concurrency=args.provider_concurrency if args.provider_concurrency is not None else doc.get('provider_concurrency', 1))
-        elif extra:
-            ap.error('unexpected options: ' + ' '.join(extra))
+                               provider_concurrency=args.provider_concurrency if args.provider_concurrency is not None else doc.get('provider_concurrency', 1),
+                               retry_skipped=args.retry_skipped)
     emit(jobs.report(doc) if args.action == 'report' else {'job': str(path), 'suite': doc['suite'],
          'status': dict(Counter(e['state'] for e in doc['entries'])), 'entries': doc['entries']})
-    return int(any(e['state'] == 'failed' for e in doc['entries']))
+    return int(any(e['state'] in JOB_FAILURE_STATES for e in doc['entries']))
 
 
 def cases_command(argv: list[str]) -> int:
@@ -431,7 +585,6 @@ def cases_command(argv: list[str]) -> int:
     rows, suite = selected(ap.parse_args(argv))
     for row in rows:
         print('\t'.join(str(row[k]) for k in ('id', 'category', 'difficulty', 'resource_tier', 'area', 'type', 'subset')))
-    from collections import Counter
     emit({'suite': suite, 'count': len(rows), 'categories': dict(Counter(r['category'] for r in rows)),
           'distribution': distribution(rows)})
     return 0
@@ -451,7 +604,7 @@ def case_command(argv: list[str]) -> int:
         if call(tool, options):
             errors.append(tool + ' failed')
     prepare = ROOT / 'tools/prepare' / (a.case.lower().replace('-', '_') + '.py')
-    if not prepare.is_file() and a.case != 'IC-SPD-001':
+    if not prepare.is_file():
         errors.append('data preparation module missing')
     from egress_proxy import policy_for_case
     try:
@@ -499,6 +652,14 @@ def gc_command(argv: list[str]) -> int:
     a = ap.parse_args(argv)
     if a.discard_recovery and not a.run_id:
         ap.error('--discard-recovery requires --run-id')
+    if a.run_id:
+        import glob
+        from agents.recovery import reap_orphan
+        # Each run directory of this run id (runs/<harness>-<model>/<category>/<case>/<run id>; other cases may use
+        # the same id) whose attempt records its containers: a live runner refuses (RunnerAlive), the containers of a
+        # runner that died are removed and recorded in its attempt.json first. Older records: as before.
+        for run in sorted((ROOT / 'runs').glob('*/*/*/' + glob.escape(a.run_id))):
+            reap_orphan(run, by='gc')
     from agents.lifecycle import registry_root, read_json
     retained = [read_json(path) for path in registry_root().glob('*.json')]
     matches = [record for record in retained if record.get('run_id') == a.run_id]
@@ -516,51 +677,67 @@ def gc_command(argv: list[str]) -> int:
     return 0
 
 
+def run_command(rest: list[str]) -> int:
+    default_key = Path.home() / '.abench/hidden.key'
+    if jobs.option_value(rest, '--hidden-key-file') is None and default_key.is_file():
+        rest += ['--hidden-key-file', str(default_key)]
+    return call('sandbox_runner.py', rest)
+
+
+def harnesses_command(rest: list[str]) -> int:
+    from agents import HARNESSES, get_agent
+    emit([get_agent(name).capabilities() for name in HARNESSES])
+    return 0
+
+
+def recover_command(rest: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog='abench recover', description='Resume stopped-container collection without running the agent again.')
+    ap.add_argument('--run', required=True)
+    ap.add_argument('--hidden-key-file')
+    ap.add_argument('--gpus')
+    ap.add_argument('--collect-only', action='store_true', help='finalize the original agent record, then judge separately')
+    options = ap.parse_args(rest)
+    from agents.runner import recover
+    return recover(options.run, hidden_key_file=options.hidden_key_file, gpus=options.gpus, collect_only=options.collect_only)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('doctor', 'images', 'cases', 'case', 'suites', 'harnesses', 'prepare', 'run', 'calibrate',
-                                            'judge', 'recover', 'jobs', 'gc', 'summarize'))
-    args, rest = parser.parse_known_args(argv)
-    if args.command == 'doctor':
-        return doctor()
-    if args.command == 'images':
-        return call('images.py', rest)
-    if args.command == 'run':
-        default_key = Path.home() / '.abench/hidden.key'
-        if '--hidden-key-file' not in rest and default_key.is_file():
-            rest += ['--hidden-key-file', str(default_key)]
-        return call('sandbox_runner.py', rest)
-    if args.command == 'calibrate':
-        return calibrate(rest)
-    if args.command == 'prepare':
-        return prepare_command(rest)
-    if args.command == 'jobs':
-        return jobs_command(rest)
-    if args.command == 'cases':
-        return cases_command(rest)
-    if args.command == 'case':
-        return case_command(rest)
-    if args.command == 'harnesses':
-        from agents import HARNESSES, get_agent
-        emit([get_agent(name).capabilities() for name in HARNESSES])
-        return 0
-    if args.command == 'suites':
-        return suites_command(rest)
-    if args.command == 'judge':
-        return judge_run(rest)
-    if args.command == 'recover':
-        ap = argparse.ArgumentParser(prog='abench recover', description='Resume stopped-container collection without running the agent again.')
-        ap.add_argument('--run', required=True)
-        ap.add_argument('--hidden-key-file')
-        ap.add_argument('--gpus')
-        ap.add_argument('--collect-only', action='store_true', help='finalize the original agent record, then judge separately')
-        options = ap.parse_args(rest)
-        from agents.runner import recover
-        return recover(options.run, hidden_key_file=options.hidden_key_file, gpus=options.gpus, collect_only=options.collect_only)
-    if args.command == 'gc':
-        return gc_command(rest)
-    return subprocess.call([sys.executable, str(ROOT / 'sandbox/calibration/summarize.py'), *rest])
+    # name -> (handler receiving the remaining arguments, one-line help). Built per call so that handlers resolve at
+    # call time, as the former if-chain did.
+    commands = {
+        'doctor': (lambda rest: doctor(), 'check the host: Docker isolation, GPU access, image locks and the paper index'),
+        'images': (lambda rest: call('images.py', rest), 'generate, build, lock, verify or pull task images and harness bundles'),
+        'cases': (cases_command, 'list the selected cases of a suite'),
+        'case': (case_command, 'check one case and optionally calibrate its frozen data'),
+        'suites': (suites_command, 'list frozen suites or freeze a new suite version'),
+        'harnesses': (harnesses_command, 'list the pinned harnesses and their capabilities'),
+        'prepare': (prepare_command, 'download, freeze, calibrate and activate cases'),
+        'data': (lambda rest: call('data_bundle.py', rest), 'export, import or verify a frozen data release'),
+        'run': (run_command, 'run one agent on one case and judge its submission'),
+        'calibrate': (calibrate, "run a case's reference submission (oracle) and judge it"),
+        'judge': (judge_run, 'judge a collected run (deferred, or again after a judge failure)'),
+        'recover': (recover_command, 'collect a stopped run again without restarting the agent'),
+        'jobs': (jobs_command, 'run, resume and report batches of runs'),
+        'gc': (gc_command, 'remove Docker objects left by ABench runs'),
+        'summarize': (lambda rest: subprocess.call([sys.executable, str(ROOT / 'sandbox/calibration/summarize.py'), *rest]),
+                      'print the essentials of an evaluation record or run directory'),
+    }
+    width = max(map(len, commands))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     epilog='commands:\n' + '\n'.join(f'  {name:<{width}}  {text}' for name, (_, text)
+                                                                       in commands.items()))
+    parser.add_argument('command', choices=tuple(commands), metavar='command', help='one of the commands listed below')
+    args = parser.parse_args(argv[:1])      # the command only: its own parser reads the rest, -h/--help included
+    rest = argv[1:]
+    handler, text = commands[args.command]
+    if args.command in ('doctor', 'harnesses', 'summarize'):
+        # No parser of their own: -h/--help describes the command instead of running it.
+        own = argparse.ArgumentParser(prog='abench ' + args.command, description=text)
+        if args.command == 'summarize':
+            own.add_argument('record', help='evaluation.json or a run directory')
+        own.parse_args(rest)
+    return handler(rest)
 
 
 if __name__ == '__main__':

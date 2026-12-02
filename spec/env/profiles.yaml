@@ -4,7 +4,125 @@ status: pinned-build-inputs
 # host, which has these; images otherwise carry only the Python environment. Debian bookworm / Ubuntu packages.
 system_packages: [procps, psmisc, lsof, strace, curl, wget, netcat-openbsd, iputils-ping, iproute2, git, less, vim,
                   nano, patch, unzip, zip, xz-utils, bzip2, file, jq, bc, tree, time, rsync, tmux, poppler-utils]
+# Optional profile fields beyond packages/system_packages/env: cuda_toolkit_from (an image whose /usr/local/cuda is
+# copied in), keep_versions (an environment lock whose versions `images resolve` keeps), sources (packages installed
+# after requirements.lock from a pinned archive, see tools/images.py:_source_lines), run (commands run as root
+# after every package), extends (a parent profile whose image this one starts FROM) and overrides (packages whose
+# parent pin `images resolve` may change in this profile; every other parent pin is kept).
 profiles:
+  abench:
+    python: 3.11.13
+    version: 1.1.0
+    base: python:3.11.13-slim-bookworm
+    cuda_toolkit_from: nvidia/cuda:12.8.1-devel-ubuntu24.04
+    keep_versions: abench@1.0.0
+    packages:
+      # as recorded for abench 1.0.0 (keep_versions), unchanged
+      torch: 2.8.0
+      triton: 3.4.0
+      numpy: 2.2.6
+      scipy: 1.15.3
+      scikit-learn: 1.6.1
+      pyyaml: 6.0.2
+      safetensors: 0.6.2
+      ninja: 1.11.1.4
+      transformers: 4.55.4
+      tokenizers: 0.21.4
+      torchaudio: 2.8.0
+      torchvision: 0.23.0
+      huggingface-hub: 0.36.2
+      einops: 0.8.1
+      flash-attn: 2.8.3
+      diffusers: 0.35.1
+      pytorch-fid: 0.3.0
+      gymnasium: 0.29.1
+      gym-pusht: 0.1.5
+      pymunk: 6.11.1
+      # 1.1.0: h5py; what LIBERO (under sources) imports at run time; gsplat's dependencies (gsplat under sources)
+      h5py: 3.16.0
+      robosuite: 1.4.0
+      mujoco: 3.8.1
+      bddl: 1.0.1
+      future: 1.0.0           # imported by bddl, not declared by it
+      termcolor: 3.3.0        # imported by robosuite and LIBERO, declared by neither
+      easydict: '1.14'
+      gym: 0.26.2
+      matplotlib: 3.11.2
+      jaxtyping: 0.3.11
+      rich: 15.0.0
+    wheels:
+      flash-attn: https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3+cu12torch2.8cxx11abiTRUE-cp311-cp311-linux_x86_64.whl#sha256=3d41b2fc55753faa7f45d6568ea73a96b96afb48b82994ab9b49bcbcb6c87588
+    sources:
+      gsplat:   # PyPI's gsplat wheel compiles its CUDA kernels on first use; this builds them into the image
+        url: https://files.pythonhosted.org/packages/6d/94/a0963873708223385ac926112dc3e40ab08297784ac53d95309b4cb5a801/gsplat-1.5.3.tar.gz
+        sha256: 343f080c470e891ba3c697c03bdf0952cb982d1d535fdc24adb23c2cb4fba906
+        env: {TORCH_CUDA_ARCH_LIST: 7.0;8.0;8.6;8.9+PTX, MAX_JOBS: 16}
+      libero:   # LIBERO @8f1084e3 reads its BDDL, initial-state and asset files from its source tree
+        url: https://github.com/Lifelong-Robot-Learning/LIBERO/archive/8f1084e3132a39270c3a13ebe37270a43ece2a01.tar.gz
+        sha256: 05ffcf8349b2e7ef31b038451253d76ca757debbf88c3a0c1de569ca38a80b14
+        editable: /opt/libero
+      # E-VLA-003's judge (harness/vla_frozen.py) loads the SmolVLM2 processor, which transformers refuses without
+      # num2words (which needs docopt). Pinned here, not in requirements.lock, so the lock's layer stays as built.
+      docopt:
+        url: https://files.pythonhosted.org/packages/a2/55/8f8cab2afd404cf578136ef2cc5dfb50baa1761b68c9da1fb1e4eed343c9/docopt-0.6.2.tar.gz
+        sha256: 49b3a825280bd66b3aa83585ef59c4a8c82f2c8a522dbe754a8bc8d08c85c491
+      num2words:
+        url: https://files.pythonhosted.org/packages/d6/5b/545e9267a1cc080c8a1be2746113a063e34bcdd0f5173fd665a5c13cb234/num2words-0.5.14-py3-none-any.whl
+        sha256: 1c8e5b00142fc2966fd8d685001e36c4a9911e070d1b120e1beb721fa1edb33d
+    run:
+      # LIBERO reads its published initial states (numpy arrays pickled by torch.save, from the archive above) with
+      # torch.load's default, which torch 2.6 made weights_only=True. That one call is allowed exactly the four numpy
+      # globals its 130 files need (owner, 2026-11-25: this narrow form, not weights_only=False); anything else is
+      # still refused. The build fails if either line is not found.
+      - >-
+        sed -i -e 's/^import torch$/import torch\nimport numpy/'
+        -e 's/^\( *\)init_states = torch.load(init_states_path)$/\1with torch.serialization.safe_globals([(numpy._core.multiarray._reconstruct, "numpy.core.multiarray._reconstruct"), numpy.ndarray, numpy.dtype, numpy.dtypes.Float64DType]): init_states = torch.load(init_states_path)/'
+        /opt/libero/libero/libero/benchmark/__init__.py && grep -qx 'import numpy' /opt/libero/libero/libero/benchmark/__init__.py
+        && grep -q 'safe_globals(.*): init_states = torch.load(init_states_path)$' /opt/libero/libero/libero/benchmark/__init__.py
+        && ! grep -q weights_only /opt/libero/libero/libero/benchmark/__init__.py
+      # LIBERO asks for its folders on first import unless this config exists (LIBERO's default paths)
+      - >-
+        mkdir -p /etc/libero /opt/libero/libero/datasets && printf '%s\n' 'benchmark_root: /opt/libero/libero/libero'
+        'bddl_files: /opt/libero/libero/libero/bddl_files' 'init_states: /opt/libero/libero/libero/init_files'
+        'datasets: /opt/libero/libero/datasets' 'assets: /opt/libero/libero/libero/assets' > /etc/libero/config.yaml
+    system_packages: [gcc, g++, libgl1, libglib2.0-0, libosmesa6, libegl1]
+    env:
+      # Offscreen MuJoCo rendering on the GPU (the CDI device brings NVIDIA's EGL library). osmesa (libosmesa6, kept)
+      # took about 195 ms per 128 x 128 camera image on 3090-4's CPUs, against a LIBERO budget of ~78 ms per step
+      MUJOCO_GL: egl
+      PYOPENGL_PLATFORM: egl
+      # With `--gpus` (no CDI), the NVIDIA runtime mounts only compute and utility libraries unless asked; EGL needs
+      # graphics. CDI specs carry the EGL library either way.
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,graphics
+      LIBERO_CONFIG_PATH: /etc/libero
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+    hardware: one RTX 4090-class 24 GB GPU; driver and CUDA runtime recorded in the lock
+    note: Unified task image; CPU/GPU counts and budgets remain case resources. FlashAttention is the upstream
+      prebuilt wheel for CUDA 12, torch 2.8 and CPython 3.11 (pinned by URL in requirements.lock). gcc and g++ serve
+      torch.compile (Inductor) and Triton at run time; the CUDA toolkit (nvcc) matches torch.version.cuda for
+      torch.utils.cpp_extension.load_inline.
+  abench-lerobot:
+    # E-VLA-003 only (owner, 2026-11-25: one derived image instead of lerobot in every case). Its task statement
+    # promises lerobot for smolvla_base, and the judge runs submissions that may import it. lerobot 0.4.4, the last
+    # release for Python 3.11, cannot resolve against abench's pins (huggingface-hub < 0.36, packaging < 26,
+    # setuptools < 81, gymnasium >= 1.1.1, and fsspec <= 2025.10 through datasets); only the pins listed under
+    # overrides move here, everything else is abench's.
+    extends: abench
+    version: 1.0.0
+    python: 3.11.13
+    packages:
+      lerobot: 0.4.4    # core only: the smolvla extra would also raise transformers, which E-VLA-003's judge uses
+      # lerobot needs opencv-python-headless < 4.13 and the parent has opencv-python, which installs the same cv2
+      # package: both at one version, so cv2 is that version whichever is installed last
+      opencv-python: 4.12.0.88
+      opencv-python-headless: 4.12.0.88
+      torchcodec: 0.7.0  # the release built for torch 2.8 (lerobot decodes dataset videos with it when installed)
+    overrides: [huggingface-hub, packaging, setuptools, gymnasium, fsspec, opencv-python]
+    system_packages: [ffmpeg]   # the FFmpeg libraries torchcodec loads
+    hardware: as abench
+    note: abench@1.1.0 plus lerobot 0.4.4 and its dependencies, for E-VLA-003; CPU/GPU counts and budgets remain case
+      resources.
   cpu-sci:
     python: 3.11.13
     packages:
@@ -15,74 +133,5 @@ profiles:
       joblib: 1.5.1
       threadpoolctl: 3.6.0
     hardware: 8 CPU cores, no GPU
-    version: 1.0.0
-    base: python:3.11.13-slim-bookworm
-  gpu-torch:
-    python: 3.11.13
-    packages:
-      torch: 2.8.0
-      triton: 3.4.0
-      numpy: 2.2.6
-      scipy: 1.15.3
-      scikit-learn: 1.6.1
-      pyyaml: 6.0.2
-      safetensors: 0.6.2
-    hardware: one RTX 4090-class 24 GB GPU; driver and CUDA runtime recorded in the
-      lock
-    system_packages: [gcc, g++]   # torch.compile (Inductor) and Triton compile launchers and CPU kernels at run time
-    version: 1.0.0
-    base: python:3.11.13-slim-bookworm
-  gpu-torch-hf:
-    extends: gpu-torch
-    packages:
-      transformers: 4.55.4
-      tokenizers: 0.21.4
-      safetensors: 0.6.2
-      torchaudio: 2.8.0
-    env:
-      HF_HUB_OFFLINE: '1'
-      TRANSFORMERS_OFFLINE: '1'
-    version: 1.0.0
-    python: 3.11.13
-  gpu-torch-diffusion:
-    extends: gpu-torch
-    packages:
-      scipy: 1.15.3
-      diffusers: 0.35.1
-      pytorch-fid: 0.3.0
-    env:
-      HF_HUB_OFFLINE: '1'
-    note: pytorch-fid's Inception weights (pt_inception-2015-12-05-6726825d.pth) are
-      frozen into the models dir, not downloaded
-    version: 1.0.0
-    python: 3.11.13
-  gpu-torch-sim:
-    extends: gpu-torch
-    packages:
-      gymnasium: 0.29.1
-      gym-pusht: 0.1.5
-    version: 1.0.0
-    python: 3.11.13
-  gpu-torch-cuda-dev:
-    extends: gpu-torch
-    packages:
-      ninja: 1.11.1.4
-    system: CUDA toolkit (nvcc) matching torch.version.cuda, for torch.utils.cpp_extension.load_inline
-    version: 1.0.0
-    python: 3.11.13
-    base: nvidia/cuda:12.8.1-devel-ubuntu24.04
-  pro-h100:
-    python: 3.11.13
-    packages:
-      torch: 2.8.0
-      triton: 3.4.0
-      numpy: 2.2.6
-      scipy: 1.15.3
-      pyyaml: 6.0.2
-      transformers: 4.55.4
-      safetensors: 0.6.2
-    hardware: one node, 4 x H100 80GB SXM with NVLink; NCCL version recorded in the
-      lock
-    system_packages: [gcc, g++]   # torch.compile (Inductor) and Triton compile launchers and CPU kernels at run time
     version: 1.0.0
     base: python:3.11.13-slim-bookworm

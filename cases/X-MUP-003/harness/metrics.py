@@ -11,7 +11,7 @@ from abench_metrics import OutputError, need  # noqa: F401
 
 MULTS = (0.25, 0.5, 1.0, 2.0, 4.0)
 PRIMARY = {"metric": "val_loss_w1024", "goal": "min"}
-GATES = [{"metric": "protocol_seconds", "max": 3600.0}]
+GATES = [{"metric": "protocol_seconds", "max": 7200.0}]
 
 
 def score(outputs: dict, reference: dict, params: dict, seconds: dict) -> dict:

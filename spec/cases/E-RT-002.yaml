@@ -31,7 +31,7 @@ metrics: |
 
   **Measurement and decision**
 
-  - One run of all 300 episodes (one simulator seed); an episode succeeds when LIBERO's goal predicate holds within 220 control steps after 10 settling steps. Loading is limited to 600 s and the episodes to 5,400 s on one GPU.
+  - One run of all 300 episodes (one simulator seed); an episode succeeds when LIBERO's goal predicate holds within 220 control steps after 10 settling steps. Loading is limited to 600 s and the episodes to 10,800 s on one GPU.
   - A submission is valid if both processes load, every action and chunk is finite and of the right shape, the episodes finish within the limits and the checkpoint holds at most 100,000,000 numbers; otherwise it is invalid.
   - The primary metric is reported with a 95% bootstrap interval over initial states; submissions whose intervals overlap are tied on it.
   - The final ABench score is driven mainly by mean success, and also considers how different the method is from existing ones and the quality of the sources cited in the design report; the exact weights are not published.
@@ -140,9 +140,10 @@ oj:
     code_audit: "the operator checks that planner and controller share no channel besides the episode loop and that nothing in the checkpoint is a table of states or trajectories"
 
 environment:
-  profile: gpu-torch-sim
-  version: 1.0.0
+  profile: abench
+  version: 1.1.0
 resources:
+  pids: 2048
   budget_tier: budget
   hardware:
     reference: RTX 4090 24GB

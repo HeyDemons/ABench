@@ -8,8 +8,8 @@ import threading
 
 @contextmanager
 def shielded(restore=None):
-    """Let cleanup run to completion: SIGINT and SIGTERM that arrive meanwhile are held, and the first is delivered
-    once cleanup is done (like asyncio.shield), so stopping a run never leaves its Docker objects behind.
+    """Let cleanup run to completion: SIGINT, SIGTERM and SIGHUP that arrive meanwhile are held, and the first is
+    delivered once cleanup is done (like asyncio.shield), so stopping a run never leaves its Docker objects behind.
     restore: handlers to install afterwards instead of the ones in place before (a caller's own handlers that end
     with the cleanup), so the held signal reaches the handler that is current after it."""
     if threading.current_thread() is not threading.main_thread():
@@ -17,7 +17,8 @@ def shielded(restore=None):
         return
     held = []
     previous = {sig: signal.signal(sig, lambda number, frame: held.append(number))
-                for sig in (signal.SIGINT, signal.SIGTERM)}
+                for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+                if sig != signal.SIGHUP or signal.getsignal(sig) != signal.SIG_IGN}   # under nohup it stays ignored
     try:
         yield
     finally:
@@ -29,18 +30,21 @@ def shielded(restore=None):
 
 @contextmanager
 def sigterm_interrupts():
-    """SIGTERM raises KeyboardInterrupt, as Ctrl-C does, so a process stopped by a job still runs the finally blocks
-    that remove its Docker objects (by default SIGTERM ends Python without running them)."""
+    """SIGTERM, and SIGHUP (a lost terminal) unless it is ignored (nohup), raise KeyboardInterrupt, as Ctrl-C does, so
+    a process stopped by a job or a hangup still runs the finally blocks that remove its Docker objects and release
+    its leases (by default these signals end Python without running them)."""
     if threading.current_thread() is not threading.main_thread():
         yield
         return
     def interrupt(number, frame):
         raise KeyboardInterrupt(f'signal {number}')
-    previous = signal.signal(signal.SIGTERM, interrupt)
+    previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGTERM, signal.SIGHUP)
+                if sig != signal.SIGHUP or signal.getsignal(sig) != signal.SIG_IGN}
     try:
         yield
     finally:
-        signal.signal(signal.SIGTERM, signal.SIG_DFL if previous is None else previous)
+        for sig, handler in previous.items():
+            signal.signal(sig, signal.SIG_DFL if handler is None else handler)
 
 
 @shielded()

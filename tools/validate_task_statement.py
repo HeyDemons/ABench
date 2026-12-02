@@ -11,12 +11,11 @@ import re
 import sys
 from pathlib import Path
 
-import yaml
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from leak_check import leak_allow, leaky  # noqa: E402
 from container_policy import bytes_value, resources_for  # noqa: E402
+from catalog import effective_oj  # noqa: E402
 
 SECTIONS = ["Task", "Data", "Interface", "Metrics", "Evaluation", "Sandbox Guide", "Deliverables", "Rules"]
 
@@ -74,7 +73,7 @@ def allocation_issues(guide: str, oj: dict) -> list[str]:
 
 def check_case(cid: str) -> dict:
     case = ROOT / "cases" / cid / "case"
-    oj = yaml.safe_load((case / "oj.yaml").read_text(encoding="utf-8")) or {}
+    oj = effective_oj(cid, ROOT) or {}
     vis = oj.get("agent_visible") or {}
     task_path = case.parent / vis.get("task", "case/agent/task.md")
     md = task_path.read_text(encoding="utf-8") if task_path.is_file() else ""

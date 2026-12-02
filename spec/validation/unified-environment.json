@@ -1,0 +1,58 @@
+{
+  "schema": "abench.unified_environment_validation/v1",
+  "image": "ghcr.io/huicir/abench/abench:1.0.0",
+  "platform": "linux/amd64",
+  "software_sha256": "e0a5938e7387f2d4d3b99b9a5261a25a4774dca71be6d337e6aaa24e2de50654",
+  "suites": {
+    "all": "2.3.0",
+    "calibration": "2.3.0"
+  },
+  "cases": 73,
+  "unit_tests": {
+    "run": 366,
+    "passed": 359,
+    "skipped": 7
+  },
+  "targeted_tests_after_final_changes": {
+    "passed": 33
+  },
+  "historical_contracts_verified": 73,
+  "agent_task_interface_and_baseline_files_changed": false,
+  "resource_allocations_changed": false,
+  "container_checks": {
+    "checks": [
+      "pip_check",
+      "scientific_python",
+      "hf_cpu_forward",
+      "diffusion_cpu_forward",
+      "audio_cpu",
+      "vision_cpu",
+      "pusht_reset_and_step",
+      "nvcc_sm70_compile",
+      "flash_attn_import"
+    ],
+    "gpu_devices": 0,
+    "passed": true,
+    "versions": {
+      "diffusers": "0.35.1",
+      "einops": "0.8.1",
+      "flash-attn": "2.8.3",
+      "gym-pusht": "0.1.5",
+      "gymnasium": "0.29.1",
+      "huggingface-hub": "0.36.2",
+      "ninja": "1.11.1.4",
+      "numpy": "2.2.6",
+      "pymunk": "6.11.1",
+      "pytorch-fid": "0.3.0",
+      "scikit-learn": "1.6.1",
+      "scipy": "1.15.3",
+      "tokenizers": "0.21.4",
+      "torch": "2.8.0",
+      "torchaudio": "2.8.0",
+      "torchvision": "0.23.0",
+      "transformers": "4.55.4",
+      "triton": "3.4.0"
+    }
+  },
+  "gpu_execution_verified": false
+}

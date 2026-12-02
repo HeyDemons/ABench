@@ -1,9 +1,29 @@
 schema: abench.models/v1
 # Harness-independent model endpoints: protocol, base URL, model id, the environment variable holding the key,
 # and optional parameters (effort: reasoning effort, applied by each harness in its own way).
+# Optional compat: wire-compatibility switches for a gateway that refuses part of a harness's default request, applied
+# by the harnesses that support them and refused by the others; an entry without compat is sent the default request.
+#   compat: {supports_developer_role: false}   # DSH, openai-chat/openai-responses: system prompt as `system`, never
+#                                              # `developer` (for an endpoint answering "unknown variant `developer`")
 # Default per harness: claude -> claude-opus-5-5, codex -> gpt-6-astra, gemini -> gemini-4-argon,
-# dsh -> deepseek-flash-anthropic, zcode -> glm-5.3. Add entries for any compatible gateway or provider.
+# dsh -> deepseek-flash, zcode -> glm-5.3, agy -> agy-neon-high. Add entries for any compatible gateway or provider.
 models:
+  agy-neon-high:
+    # Antigravity subscription login (ABENCH_AGY_AUTH_FILE names agy's token file); agy reaches its own hosts, so
+    # base_url only names the model host for records and the egress policy (UNVERIFIED until a login is observed).
+    # The model id carries the effort level: no effort parameter.
+    api: antigravity
+    auth: antigravity
+    base_url: https://cloudcode-pa.googleapis.com
+    model: gemini-4-neon-high
+    key_env: ABENCH_AGY_AUTH_B64
+  codex-chatgpt:
+    api: openai-responses
+    auth: chatgpt
+    base_url: https://chatgpt.com/backend-api/codex
+    model: gpt-6-astra
+    key_env: ABENCH_CODEX_AUTH_JSON
+    parameters: {effort: high}
   claude-opus-5-5:
     api: anthropic
     base_url: https://api.anthropic.com
@@ -37,15 +57,9 @@ models:
     base_url: https://api.deepseek.com/v1
     model: deepseek-chat
     key_env: DEEPSEEK_API_KEY
-  deepseek-flash-anthropic:
+  deepseek-flash:
     api: anthropic
     base_url: https://api.deepseek.com/anthropic
-    model: deepseek-flash
-    key_env: DEEPSEEK_API_KEY
-    parameters: {effort: high}
-  deepseek-flash-openai:
-    api: openai-chat
-    base_url: https://api.deepseek.com/v1
     model: deepseek-flash
     key_env: DEEPSEEK_API_KEY
     parameters: {effort: high}

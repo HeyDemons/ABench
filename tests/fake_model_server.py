@@ -8,7 +8,9 @@ an offered web-fetch tool is called on this server's FETCH_PATH: a request arriv
 locally (through the agent's proxy), since a provider-side fetch could never reach the container's loopback.
 
 fail_status answers every model request with that HTTP status and a provider-style error body, to record how each
-harness reports authentication, quota, rate-limit and server failures. ForwardProxy is a minimal HTTP proxy
+harness reports authentication, quota, rate-limit and server failures. reject_roles answers an OpenAI request carrying
+a message in one of these roles with 422 and a serde-style "unknown variant" error, as a gateway that does not accept
+the developer role does. ForwardProxy is a minimal HTTP proxy
 (absolute-form requests and CONNECT) that routes every target to this server; pointing a harness at an unresolvable
 host through HTTP(S)_PROXY checks that its model traffic honours the proxy, as it must in an offline container.
 
@@ -84,6 +86,18 @@ def error_reply(path, status):
     else:
         body = {'error': {'message': message, 'type': openai_code, 'code': openai_code, 'param': None}}
     return json.dumps(body).encode()
+
+
+def role_rejection(body, roles):
+    """The 422 error body for the first OpenAI chat message or Responses input item in one of roles; None if none."""
+    items = body.get('messages') if isinstance(body.get('messages'), list) else body.get('input')
+    for i, item in enumerate(items if isinstance(items, list) else []):
+        if isinstance(item, dict) and item.get('role') in roles:
+            field = 'messages' if 'messages' in body else 'input'
+            message = (f"{field}[{i}].role: unknown variant `{item['role']}`, expected one of `system`, `user`, "
+                       "`assistant`, `tool`")
+            return json.dumps({'error': {'message': message, 'type': 'invalid_request_error', 'code': None}}).encode()
+    return None
 
 
 def _sse(events, named=True):
@@ -232,7 +246,7 @@ def gemini(body, model, stream, probe=None, fetch_url=None):
     return 'text/event-stream', _sse([(None, reply)], named=False)
 
 
-def make_handler(record, probe=None, fail_status=None, fetch_url=None):
+def make_handler(record, probe=None, fail_status=None, fetch_url=None, reject_roles=()):
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
 
@@ -274,6 +288,10 @@ def make_handler(record, probe=None, fail_status=None, fetch_url=None):
             path = self._note(body)
             if fail_status and not path.endswith('/count_tokens'):
                 return self._reply(fail_status, 'application/json', error_reply(path, fail_status))
+            rejected = (role_rejection(body, reject_roles)
+                        if reject_roles and path.endswith(('/chat/completions', '/responses')) else None)
+            if rejected:
+                return self._reply(422, 'application/json', rejected)
             probe_url = fetch_url or f'http://127.0.0.1:{self.server.server_port}{FETCH_PATH}'
             if path.endswith('/messages/count_tokens'):
                 return self._reply(200, 'application/json', b'{"input_tokens": 11}')
@@ -360,13 +378,14 @@ class ForwardProxy:
 class FakeModelServer:
     """In-process server on 127.0.0.1; requests accumulate in .requests. With proxy=True, .proxy_url is a
     ForwardProxy in front of it."""
-    def __init__(self, probe=None, fail_status=None, proxy=False, fetch_url=None):
+    def __init__(self, probe=None, fail_status=None, proxy=False, fetch_url=None, reject_roles=()):
         self.requests = []
         self.lock = threading.Lock()
         def record(entry):
             with self.lock:
                 self.requests.append(entry)
-        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), make_handler(record, probe, fail_status, fetch_url))
+        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0),
+                                                      make_handler(record, probe, fail_status, fetch_url, reject_roles))
         self.port = self.server.server_port
         self.url = f'http://127.0.0.1:{self.port}'
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)

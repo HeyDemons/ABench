@@ -9,7 +9,7 @@ import shutil
 import site
 import stat
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from leak_check import leaky, leak_allow
 from validate_submission import SELF_REPORT
@@ -96,6 +96,22 @@ def view_rel(rel: str) -> str:
     return p.relative_to("harness").as_posix() if p.parts and p.parts[0] == "harness" else p.name
 
 
+def public_view_name(oj: dict[str, Any], item: dict[str, Any]) -> str:
+    """Where a public data file appears under data/ (ABENCH_DATA_DIR): its path relative to the case's public_dir,
+    so that subdirectories the task statement names stay (E-RT-002's libero_spatial/); a file directly in public_dir,
+    or a contract without one, keeps its basename."""
+    path = PurePosixPath(item['path'])
+    public_dir = (oj.get('data') or {}).get('public_dir')
+    try:
+        name = path.relative_to(public_dir).as_posix() if public_dir else path.name
+    except ValueError:
+        name = path.name
+    parts = PurePosixPath(name).parts
+    if not parts or any(part in ('', '.', '..') for part in parts) or '\\' in name:
+        raise SystemExit(f"invalid public data path: {item['path']}")
+    return name
+
+
 def build_agent_view(case: str, oj: dict[str, Any], view: Path, *, copy_data: bool = True) -> dict[str, Any]:
     """Copy only allowlisted content; return the view manifest (paths and hashes)."""
     case_dir = ROOT / "cases" / case
@@ -136,10 +152,10 @@ def build_agent_view(case: str, oj: dict[str, Any], view: Path, *, copy_data: bo
         if relative.is_absolute() or '..' in relative.parts:
             raise SystemExit(f"public data path must stay inside the repository: {item['path']}")
         src = ROOT / item["path"]
-        name = Path(item["path"]).name
+        name = public_view_name(oj, item)
         rel = 'data/' + name
-        if name in ('.', '..') or rel in manifest['files']:
-            raise SystemExit(f"invalid or duplicate public data basename: {name}")
+        if rel in manifest['files']:
+            raise SystemExit(f"duplicate public data path: {name}")
         before = file_stamp(src)
         actual = sha256_file(src)
         if actual != item["sha256"] or file_stamp(src) != before:
@@ -301,6 +317,144 @@ def filtered_paper_index(src: str, exclude: list, dst: Path) -> dict[str, Any]:
         con.close()
     dst.chmod(0o444)
     return {"path": str(dst), "withheld": removed}
+
+
+def stage_paper_index(src: str, exclude: list, dst: Path) -> None:
+    """The run's copy of the paper index (filtered for judgment cases), written to disk before Docker is used.
+    Left in the page cache, the 6.7 GB copy is written back while the daemon creates containers, whose synchronous
+    writes then wait behind it: `docker create` took over 120 s on a busy shared disk (a busy shared GPU host, 2026-11-25)."""
+    if exclude:
+        filtered_paper_index(src, exclude, dst)
+    else:
+        shutil.copyfile(src, dst)
+    for path in (dst, dst.parent):      # the bytes, then the directory entry that names them
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+PAPER_CACHE_ENTRIES = 2                  # copies kept per host in all (each as large as the index)...
+PAPER_CACHE_IN_USE_SECONDS = 24 * 3600   # ...and more while used this recently: such a copy is never evicted
+
+
+def paper_cache_root() -> Path:
+    """Host-side copies of the paper index for Docker runs: $ABENCH_CACHE_DIR/papers (default ~/.abench/cache/papers)."""
+    return Path(os.environ.get('ABENCH_CACHE_DIR', str(Path.home() / '.abench/cache'))).expanduser() / 'papers'
+
+
+def _new_file_mode() -> int:
+    """Mode of a file this process creates (shutil.copyfile): 0o666 less the umask."""
+    try:
+        mask = int(re.search(r'^Umask:\s*([0-7]+)$', Path('/proc/self/status').read_text(), re.M)[1], 8)
+    except (OSError, TypeError):
+        mask = os.umask(0o022)
+        os.umask(mask)
+    return 0o666 & ~mask
+
+
+def cached_paper_index(info: dict[str, Any], exclude: list, root: Path | None = None) -> tuple[Path, dict[str, Any]]:
+    """A directory holding only current.sqlite: the run's copy of the paper index (stage_paper_index: filtered for
+    judgment cases), built once per host and reused by later Docker runs instead of a 6.7 GB copy per run. The runner
+    hands it to the content-addressed volume cache (runtime/cache.py), which mounts a read-only copy at /abench/papers,
+    so the agent never reaches this file; it has the bytes and mode a per-run copy has, hence the same volume.
+
+    Identity: the resolved source path, its device, inode, size, mtime and ctime (only the kernel sets ctime: a changed
+    or replaced index gets a new copy without rereading it), its meta table, the exclude list as given and the mode a
+    copy gets. A published copy never changes: the volume cache stamps every member, ctime included, and refuses a
+    source that changes while it hashes it, so the lock, builds and use stamps live beside it. One lock serializes
+    builds, use stamps and eviction. Eviction keeps the copy being handed out, every copy used within
+    PAPER_CACHE_IN_USE_SECONDS (a run reads it only until its volume exists) and the most recently used others up to
+    PAPER_CACHE_ENTRIES in all."""
+    import fcntl
+    import tempfile
+    from runtime.cache import file_stamp
+    root = Path(root) if root else paper_cache_root()
+    root.mkdir(parents=True, mode=0o700, exist_ok=True)
+    source = Path(info['path']).resolve()
+    stamp = file_stamp(source)
+    exclude = [str(x) for x in exclude]
+    identity = {'schema': 1, 'source': str(source), 'stamp': stamp,
+                'meta': {k: info.get(k) for k in ('snapshot_sha256', 'cutoff', 'categories', 'papers', 'builder')},
+                'exclude': exclude, 'mode': 0o444 if exclude else _new_file_mode()}
+    key = sha256_bytes(json.dumps(identity, sort_keys=True).encode())
+    entry, meta = root / key, root / (key + '.json')
+    started = time.monotonic()
+    with (root / '.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        waited = time.monotonic() - started
+        for stale in root.glob('.build-*'):        # a builder that died; builds run only under this lock
+            shutil.rmtree(stale, ignore_errors=True)
+        for stale in root.glob('.meta-*'):
+            stale.unlink(missing_ok=True)
+        hit = _paper_copy_valid(entry, meta, identity)
+        if not hit:
+            _remove_paper_copy(root, key)
+            build = Path(tempfile.mkdtemp(prefix='.build-', dir=root))
+            try:
+                stage_paper_index(str(source), exclude, build / 'current.sqlite')
+                copied = build / 'current.sqlite'
+                if file_stamp(source) != stamp:
+                    raise ValueError(f'paper index changed while it was copied: {source}')
+                if [p.name for p in build.iterdir()] != ['current.sqlite'] or \
+                        stat.S_IMODE(copied.stat().st_mode) != identity['mode']:
+                    raise ValueError(f'unexpected paper index copy in {build}')
+                build.rename(entry)
+                entry.chmod(0o555)          # nothing is added beside the copy
+                fd = os.open(root, os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                temporary = root / ('.meta-' + key)
+                temporary.write_text(json.dumps({'identity': identity, 'file': file_stamp(entry / 'current.sqlite'),
+                                                 'built_at': now()}, sort_keys=True) + '\n')
+                temporary.replace(meta)
+            except BaseException:
+                shutil.rmtree(build, ignore_errors=True)
+                raise
+        os.utime(meta)                      # the use stamp eviction reads; never the copy itself
+        try:
+            _evict_paper_copies(root, key)
+        except OSError:
+            pass                            # best effort: never fails the run
+    return entry, {'key': key, 'hit': hit, 'lock_wait_seconds': round(waited, 3),
+                   'seconds': round(time.monotonic() - started, 3)}
+
+
+def _paper_copy_valid(entry: Path, meta: Path, identity: dict[str, Any]) -> bool:
+    from runtime.cache import file_stamp
+    try:
+        recorded = json.loads(meta.read_text())
+        return (not entry.is_symlink() and recorded.get('identity') == identity
+                and [p.name for p in entry.iterdir()] == ['current.sqlite']
+                and file_stamp(entry / 'current.sqlite') == recorded.get('file'))
+    except (OSError, ValueError):
+        return False
+
+
+def _remove_paper_copy(root: Path, key: str) -> None:
+    (root / (key + '.json')).unlink(missing_ok=True)       # first: a copy without its record is never handed out
+    entry = root / key
+    if entry.is_dir() and not entry.is_symlink():
+        entry.chmod(stat.S_IRWXU)
+        shutil.rmtree(entry)
+    elif entry.is_symlink() or entry.exists():
+        entry.unlink()
+
+
+def _evict_paper_copies(root: Path, keep: str) -> None:
+    def used(key):
+        meta = root / (key + '.json')
+        return meta.stat().st_mtime if meta.is_file() and (root / key).is_dir() else 0.0
+    keys = {p.name.removesuffix('.json') for p in root.iterdir() if re.fullmatch(r'[0-9a-f]{64}(\.json)?', p.name)}
+    kept, current = 1, time.time()
+    for last, key in sorted(((used(key), key) for key in keys - {keep}), reverse=True):
+        if last and (current - last < PAPER_CACHE_IN_USE_SECONDS or kept < PAPER_CACHE_ENTRIES):
+            kept += 1
+        else:
+            _remove_paper_copy(root, key)
 
 
 def collect_retrieval_log(src: Path, dst: Path) -> dict[str, Any]:

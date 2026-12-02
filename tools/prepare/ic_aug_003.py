@@ -1,17 +1,12 @@
-"""IC-AUG-003: CIFAR-10 and CIFAR-10.1 v6, read and checked by tools/prepare_ic_spd.py (the data of IC-SPD-001).
+"""IC-AUG-003: CIFAR-10 and CIFAR-10.1 v6, read and checked by tools/prepare/ic_spd_001.py (the data of IC-SPD-001).
 Public: the 50,000 training images with a 5,000-image dev split; held out: the 10,000 test images and the 2,000
 CIFAR-10.1 images."""
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
-import numpy as np
-
+from prepare import ic_spd_001 as ic
 from prepare.common import Frozen
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import prepare_ic_spd as ic  # noqa: E402
 
 SOURCES = [
     {"name": "cifar-10-python.tar.gz", "url": "https://www.cs.toronto.edu/~kriz/cifar-10-python.tar.gz",
@@ -37,4 +32,4 @@ def build(raw: Path) -> Frozen:
 
 
 def synthetic(n: int) -> Frozen:
-    return _freeze(ic.synthetic(n))
+    return _freeze(ic.synthetic_arrays(n))

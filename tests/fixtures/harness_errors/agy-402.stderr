@@ -1,0 +1,2 @@
+error: agent executor error: generating and executing: Error 402, Message: Insufficient Balance (fake)., Status: FAILED_PRECONDITION, Details: []
+AGY_ERROR: {"short_error":"agent executor error: generating and executing: Error 402, Message: Insufficient Balance (fake)., Status: FAILED_PRECONDITION, Details: []","status":"FAILED_PRECONDITION","error_code":402,"code_kind":"http","retryable":false,"error_id":"ef33fec4-5c59-4270-94c4-87fe915ba27f-9"}

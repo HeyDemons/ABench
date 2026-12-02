@@ -54,7 +54,6 @@ CSV = ROOT / "verify.csv"
 COLS = ["case_id", "track", "group", "area", "subarea", "type", "budget", "design", "mode", "device", "harness", "prepare", "secret_seed",
         "data_source", "ref_run", "ref_result", "baseline_tuned", "data_frozen", "hidden_escrow", "activation",
         "review_tier", "review_note", "last_update", "blockers", "next_step"]
-DERIVED = ["track", "group", "area", "subarea", "type", "budget", "design", "mode", "device", "harness", "prepare", "secret_seed"]
 ENUM = {"design": {"none", "designed"}, "harness": {"yes", "no"}, "prepare": {"yes", "no"}, "secret_seed": {"yes", "no"},
         "data_source": {"public_verified", "operator_download", "generated", "blocked", "-"},
         "ref_run": {"none", "mock", "synthetic", "real_cpu", "real_gpu"},
@@ -62,7 +61,6 @@ ENUM = {"design": {"none", "designed"}, "harness": {"yes", "no"}, "prepare": {"y
         "activation": {"not_designed", "awaiting_data", "judge_pending", "active"},
         "review_tier": {"-", "cal", "1", "2", "3"}}
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-HANDCRAFTED_PREPARE = {"IC-SPD-001": "tools/prepare_ic_spd.py"}
 
 
 def area_of() -> dict:
@@ -96,7 +94,11 @@ def spec_of(cid: str) -> dict | None:
 
 def oj_of(cid: str) -> dict:
     p = ROOT / "cases" / cid / "case" / "oj.yaml"
-    return (yaml.safe_load(p.read_text(encoding="utf-8")) or {}) if p.is_file() else {}
+    if not p.is_file():
+        return {}
+    sys.path.insert(0, str(ROOT / "tools"))
+    from catalog import effective_oj
+    return effective_oj(cid, ROOT) or {}
 
 
 def derived(track: dict, c: dict) -> dict:
@@ -114,8 +116,6 @@ def derived(track: dict, c: dict) -> dict:
     h = ROOT / "cases" / cid / "harness"
     harness = "yes" if ((h / "stages.py").is_file() and (h / "metrics.py").is_file()) or handcrafted else "no"
     mod = ROOT / "tools" / "prepare" / (cid.lower().replace("-", "_") + ".py")
-    if cid in HANDCRAFTED_PREPARE:
-        mod = ROOT / HANDCRAFTED_PREPARE[cid]
     prepare = "yes" if mod.is_file() else "no"
     seed = "yes" if prepare == "yes" and "SECRET_SEED_ENV" in mod.read_text(encoding="utf-8") else "no"
     area, sub = AREAS.get(cid, ("-", "-"))

@@ -129,9 +129,10 @@ oj:
     code_audit: "the operator checks that ESM-2 stays frozen and that predict does not key on protein identity"
 
 environment:
-  profile: gpu-torch-hf
-  version: 1.0.0
+  profile: abench
+  version: 1.1.0
 resources:
+  pids: 2048
   budget_tier: budget
   hardware:
     reference: RTX 4090 24GB

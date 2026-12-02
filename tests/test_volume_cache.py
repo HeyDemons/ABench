@@ -74,6 +74,9 @@ class FakeDocker(Docker):
         if self.backend.get('upload_failure'):
             raise DockerError('injected upload failure')
         target = self.backend['volumes'][(self.daemon, self.backend['helpers'][cid]['volume'])]['path']
+        target = target / Path(destination).relative_to('/cache')    # docker cp needs an existing directory there
+        if not target.is_dir():
+            raise DockerError(f'upload destination does not exist: {destination}')
         source = Path(source)
         if source.is_dir():
             shutil.copytree(source, target, dirs_exist_ok=True)
@@ -239,8 +242,67 @@ class VolumeCacheTests(unittest.TestCase):
         with self.assertRaisesRegex(DockerError, 'changed after validation'):
             self.docker.cached_file_volume([item], 'cpu')
 
+    def item(self, path, name):
+        return {'name': name, 'source': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+                'verified_stat': cache.file_stamp(path)}
+
+    def test_flat_public_files_keep_the_identity_from_before_subdirectories(self):
+        source = self.source / 'data.npz'
+        item = self.item(source, source.name)
+        old = [[source.name, 'file', source.stat().st_size, item['sha256'], source.stat().st_mode & 0o777]]
+        self.assertEqual(self.docker.cached_file_volume([item], 'cpu'), 'abench-data-' + cache._digest(old))
+
+    def test_public_files_in_subdirectories_keep_their_paths_and_verify(self):
+        files = {}
+        for name in ('libero_spatial/b_demo.hdf5', 'libero_spatial/a_demo.hdf5', 'libero_object/c_demo.hdf5'):
+            path = self.source / 'public' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(name.encode())
+            files[name] = path
+        volume = self.docker.cached_file_volume([self.item(p, n) for n, p in files.items()], 'cpu')
+        stored = self.docker.backend['volumes'][(self.docker.daemon, volume)]['path']
+        for name, path in files.items():
+            self.assertEqual((stored / name).read_bytes(), path.read_bytes())
+        self.assertEqual(oct((stored / 'libero_spatial').stat().st_mode & 0o777), oct(0o755))
+        # the verifier that checks a volume after a lost ready record walks the same tree to the same identity
+        script = cache._VERIFY.replace("pathlib.Path('/cache')", f'pathlib.Path({str(stored)!r})')
+        walked = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True, check=True).stdout
+        self.assertEqual('abench-data-' + walked.strip(), volume)
+        path = files['libero_spatial/a_demo.hdf5']
+        for name in ('../a_demo.hdf5', 'libero_spatial/../a_demo.hdf5', '/libero_spatial/a_demo.hdf5',
+                     'libero_spatial\\a_demo.hdf5', 'libero_spatial/other.hdf5', 'libero_spatial/'):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.docker.cached_file_volume([self.item(path, name)], 'cpu')
+
 
 class AgentPublicViewTests(unittest.TestCase):
+    def test_public_files_keep_their_path_below_public_dir(self):
+        original = workspace.ROOT
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            task = root / 'cases/TEST/case/agent/task.md'
+            task.parent.mkdir(parents=True)
+            task.write_text('Train using the supplied public data.')
+            templates = root / 'sandbox/templates'
+            templates.mkdir(parents=True)
+            for name in ('design_report.html', 'references.yaml'):
+                shutil.copyfile(original / 'sandbox/templates' / name, templates / name)
+            public = []
+            for path in ('sandbox/data/TEST/libero_spatial/a_demo.hdf5', 'sandbox/data/TEST/flat.npz'):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_bytes(path.encode())
+                public.append({'path': path, 'sha256': hashlib.sha256(path.encode()).hexdigest()})
+            oj = {'data': {'public_dir': 'sandbox/data/TEST', 'public': public}}
+            with patch('agents.workspace.ROOT', root):
+                manifest = workspace.build_agent_view('TEST', oj, root / 'view', copy_data=True)
+            self.assertEqual(sorted(s['name'] for s in manifest['public_sources']),
+                             ['flat.npz', 'libero_spatial/a_demo.hdf5'])
+            self.assertEqual((root / 'view/data/libero_spatial/a_demo.hdf5').read_bytes(), public[0]['path'].encode())
+            self.assertIn('data/libero_spatial/a_demo.hdf5', manifest['files'])
+            # without a public_dir (or outside it) a file keeps its basename, as before
+            self.assertEqual(workspace.public_view_name({'data': {}}, public[0]), 'a_demo.hdf5')
+            self.assertEqual(workspace.public_view_name({'data': {'public_dir': 'elsewhere'}}, public[0]), 'a_demo.hdf5')
+
     def test_duplicate_or_traversing_public_paths_are_rejected(self):
         original = workspace.ROOT
         for paths in (['public/data.npz', 'public/data.npz'], ['../outside'], ['/absolute']):

@@ -1,7 +1,7 @@
 """Record or check the software and hardware environment of an ABench profile image (spec/env/profiles.yaml).
 
-  python3 tools/record_environment.py --profile gpu-torch --out spec/env/lock/gpu-torch@2026.10.json   # inside the image
-  python3 tools/record_environment.py --check spec/env/lock/gpu-torch@2026.10.json                     # before judging
+  python3 tools/record_environment.py --profile abench --out spec/env/lock/abench@1.1.0.json   # inside the image
+  python3 tools/record_environment.py --check spec/env/lock/abench@1.1.0.json                  # before judging
 
 The lock holds the Python version, every installed distribution and its version, and, when present, the versions of
 torch / CUDA / cuDNN / NCCL, the GPU names and driver (nvidia-smi) and the CPU model. --check compares the software part

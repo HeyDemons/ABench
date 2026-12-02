@@ -104,3 +104,145 @@ class ChildFiles(unittest.TestCase):
             self.assertTrue((d / "post").is_dir())
         finally:
             shutil.rmtree(d, ignore_errors=True)
+
+
+class RecordingDaemon:
+    """Docker as DockerAgentEnvironment.start() uses it, up to creating the agent container, whose options it keeps."""
+    class AgentCreated(Exception):
+        pass
+
+    def __init__(self):
+        self.volumes, self.agent_options = [], None
+
+    def info(self):
+        return {'rootless': True, 'desktop': False, 'platform': 'linux/amd64', 'resources_enforced': True,
+                'raw': {'ID': 'daemon', 'NCPU': 16, 'MemTotal': 64 * 1024**3}}
+
+    def volume(self, name, owner, labels):
+        self.volumes.append({'name': name, 'owner': owner, **labels})
+        return name
+
+    def create(self, image, command, owner, options, labels):
+        if '0:0' not in options:                    # not a root initialization helper: the agent's container
+            self.agent_options = list(options)
+            raise self.AgentCreated
+        return 'helper-' + uuid.uuid4().hex
+
+    def start(self, container):
+        pass
+
+    def exec(self, container, command, **kwargs):
+        return subprocess.CompletedProcess(command, 0, '', '')
+
+    def upload(self, container, source, destination):
+        pass
+
+    def remove(self, container):
+        return subprocess.CompletedProcess(['rm', container], 0, '', '')
+
+    def cached_file_volume(self, sources, image):
+        return 'abench-data-public'
+
+    def cached_volume(self, source, image):
+        return 'abench-data-' + Path(source).name
+
+
+class AttemptIsolation(unittest.TestCase):
+    """Nothing an earlier attempt of the same case (or run id) wrote can reach a later attempt's agent."""
+    def test_every_docker_attempt_gets_its_own_writable_volume_and_only_read_only_shared_ones(self):
+        from types import SimpleNamespace
+        from runtime.agent import DockerAgentEnvironment
+        oj = yaml.safe_load((ROOT / 'cases/TC-FT-001/case/oj.yaml').read_text())
+        attempts = []
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            for name in ('view', 'control', 'papers'):
+                (root / name).mkdir()
+            (root / 'view' / 'task.md').write_text('task\n')
+            paths = {'root': root, 'view': root / 'view', 'control': root / 'control', 'public_sources': [],
+                     'papers': root / 'papers'}
+            for _ in range(2):                          # an aborted attempt, then one with the same case and run id
+                args = SimpleNamespace(case='TC-FT-001', run_id='same-run', gpus=None, network='none')
+                environment = DockerAgentEnvironment(args, dict(paths), oj, 'task-image')
+                environment.docker = daemon = RecordingDaemon()
+                with self.assertRaises(RecordingDaemon.AgentCreated):
+                    environment.start()
+                mounts = [daemon.agent_options[i + 1] for i, option in enumerate(daemon.agent_options)
+                          if option == '--mount']
+                attempts.append((environment, daemon, mounts))
+        own = [{volume['name'] for volume in daemon.volumes} for _, daemon, _ in attempts]
+        self.assertFalse(own[0] & own[1])
+        self.assertNotEqual(attempts[0][0].label, attempts[1][0].label)
+        for (environment, daemon, mounts), names in zip(attempts, own):
+            self.assertEqual({volume['owner'] for volume in daemon.volumes}, {environment.label})
+            writable = [mount for mount in mounts if 'readonly' not in mount.split(',')]
+            self.assertEqual(len(writable), 1, mounts)
+            fields = dict(field.split('=', 1) for field in writable[0].split(',') if '=' in field)
+            # The workspace, holding the submission, TMPDIR and HOME, is a volume this attempt created.
+            self.assertEqual(fields['dst'], '/abench/workspace')
+            self.assertIn(fields['src'], names)
+            self.assertTrue(any('dst=/abench/papers' in mount for mount in mounts))   # shared caches: read-only
+
+    def test_each_attempt_starts_with_an_empty_private_workspace_that_an_abort_removes(self):
+        """A run stopped during its session (SIGTERM raises KeyboardInterrupt in the runner), then the next attempt: the
+        second agent finds an empty submission directory in a new temporary root, and the host's paper index copy is
+        the only thing outside the run that stays."""
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from agents.runner import run
+        seen = []
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            index = root / 'index.sqlite'
+            index.write_bytes(b'paper index')
+            for run_id in ('aborted', 'next'):
+                args = SimpleNamespace(case='TC-FT-001', timeout_seconds=5, suite='all@2.2.0', device='cpu',
+                                       run_id=run_id, backend='docker', smoke=False, harness='mock', network='none',
+                                       model=None, base_url=None, allow_private_model_endpoint=False, claude_model=None,
+                                       dry_run=False, gpus=None, hidden_key_file=None, defer_evaluation=True,
+                                       result_root=str(root / 'runs'), papers_index=None, models_dir=None,
+                                       image='task-image', pass_env=[], claude_effort=None, claude_max_budget_usd=None,
+                                       attempt=1, claude_bin='claude')
+                environment = Mock()
+                environment.default_path.return_value = '/usr/bin:/bin'
+                environment.start.return_value = {'backend': 'docker', 'verified': True}
+                environment.record = {}
+                host = {}
+                def construct(args, paths, *rest, **kwargs):
+                    host.update(paths)
+                    environment.paths = paths
+                    return environment
+                def execute(launch, env, timeout, out, err):
+                    seen.append((host['root'], sorted(os.listdir(host['submission']))))
+                    (host['submission'] / 'model.pt').write_bytes(b'partial work')
+                    raise KeyboardInterrupt('signal 15')
+                environment.execute.side_effect = execute
+                def view(case, oj, target, **kwargs):
+                    target.mkdir(parents=True)
+                    return {}
+                with contextlib.ExitStack() as stack:
+                    for target, replacement in (
+                            ('agents.runner.DockerAgentEnvironment', Mock(side_effect=construct)),
+                            ('images.image_attestation', Mock(return_value={'locked': True})),
+                            ('catalog.suite_cases', Mock(return_value=([{'id': args.case}], 'all@2.2.0'))),
+                            ('catalog.snapshot', Mock(return_value={})),
+                            ('sandbox_runner.build_agent_view', Mock(side_effect=view)),
+                            ('sandbox_runner.paper_index_info', Mock(return_value={'path': str(index)})),
+                            ('sandbox_runner.agent_prompt', Mock(return_value='test prompt'))):
+                        stack.enter_context(patch(target, replacement))
+                    stack.enter_context(patch.object(sandbox_runner, 'GpuMeter'))
+                    stack.enter_context(patch.dict(os.environ, {'ABENCH_CACHE_DIR': str(root / 'cache')}))
+                    stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                    with self.assertRaises(KeyboardInterrupt):
+                        run(args)
+                environment.close.assert_called_once()                   # its containers and volumes go
+                self.assertFalse(host['root'].exists())                  # and its private host directory
+                self.assertEqual((host['papers'] / 'current.sqlite').read_bytes(), b'paper index')
+                self.assertTrue(host['papers'].is_relative_to(root / 'cache' / 'papers'))
+            for path in (root / 'cache').rglob('*'):            # the copy's directory is read-only
+                if path.is_dir():
+                    path.chmod(0o700)
+        self.assertEqual([files for _, files in seen], [[], []])
+        self.assertNotEqual(seen[0][0], seen[1][0])

@@ -170,14 +170,15 @@ oj:
 mode: checkpoint
 
 environment:
-  profile: cpu-sci
-  version: 1.0.0
+  profile: abench
+  version: 1.1.0
 resources:
+  pids: 1024
   budget_tier: budget
   hardware:
     reference: 8 CPU cores
   wall_clock_limit_h: 4
-  leaderboard: none
+  leaderboard: all
   gpus: 0
   gpu_class: none
   cpus: 8

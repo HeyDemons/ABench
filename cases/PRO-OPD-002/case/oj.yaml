@@ -33,9 +33,10 @@ agent_budget:
   h100_hours: 96.0
   session_hours: 24.0
 environment:
-  profile: pro-h100
-  version: 1.0.0
+  profile: abench
+  version: 1.1.0
 resources:
+  pids: 8192
   budget_tier: pro
   hardware:
     reference: 4 x H100 80GB SXM with NVLink

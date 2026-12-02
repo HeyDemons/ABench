@@ -64,7 +64,11 @@ def load_oj(case_id: Optional[str]) -> Optional[Dict[str, Any]]:
     if not case_id:
         return None
     p = ROOT / "cases" / case_id / "case" / "oj.yaml"
-    return yaml.safe_load(p.read_text(encoding="utf-8")) if p.is_file() else None
+    if not p.is_file():
+        return None
+    sys.path.insert(0, str(ROOT / "tools"))
+    from catalog import effective_oj
+    return effective_oj(case_id, ROOT)
 
 
 class _Report(HTMLParser):
@@ -78,6 +82,7 @@ class _Report(HTMLParser):
         self.forbidden_tags: list[str] = []
         self.external: list[str] = []
         self.cite_targets: list[str] = []
+        self.id_elements: dict[str, tuple[str, str]] = {}  # id -> (tag, class) of its first element, for the hints
         self.meta: dict[str, str] = {}
         self.changes: Optional[list[dict]] = None     # items of <ol id="changes">: {"text", "code"}
         self._ol_depth = 0                            # nesting depth inside <ol id="changes">
@@ -91,6 +96,7 @@ class _Report(HTMLParser):
             if a["id"] in self.ids:
                 self.duplicate_ids.append(a["id"])
             self.ids.add(a["id"])
+            self.id_elements.setdefault(a["id"], (tag, a.get("class") or ""))
         for c in (a.get("class") or "").split():
             self.classes.add(c)
         if tag == "li" and "ltx_bibitem" in (a.get("class") or "") and (a.get("id") or "").startswith("bib."):
@@ -137,8 +143,59 @@ class _Report(HTMLParser):
             self._li["text"] += data
 
 
+# Where the report templates (sandbox/templates/) put each arXiv HTML class and anchor the checks below look for.
+STRUCTURE_CLASSES = {
+    "ltx_document": 'the element that wraps the whole report, e.g. <article class="ltx_document">',
+    "ltx_title_document": 'the report title, e.g. <h1 class="ltx_title ltx_title_document">',
+    "ltx_abstract": 'the abstract, e.g. <div id="abstract1" class="ltx_abstract">',
+    "ltx_section": 'each top-level section, e.g. <section id="S1" class="ltx_section">',
+    "ltx_bibitem": 'each bibliography entry: <li id="bib.<id in references.yaml>" class="ltx_bibitem">',
+}
+ANCHOR_ELEMENTS = {
+    "abstract1": '<div id="abstract1" class="ltx_abstract">',
+    "changes": '<ol id="changes">',
+    "bib": '<section id="bib" class="ltx_bibliography">',
+}
+
+
+def _anchor_element(anchor: str) -> str:
+    if re.fullmatch(r"S\d+", anchor):
+        return f'<section id="{anchor}" class="ltx_section">'
+    return ANCHOR_ELEMENTS.get(anchor, f'an element with id="{anchor}"')
+
+
+def _bib_entry(rid: str) -> str:
+    """The element the report needs for reference `rid`: an <li> whose class contains ltx_bibitem and whose id is
+    bib.<rid> (what _Report.bib_ids counts)."""
+    return f'<li id="bib.{rid}" class="ltx_bibitem">'
+
+
+def _bib_near_miss(p: "_Report", rid: str) -> Optional[str]:
+    """What keeps the element meant as the bibliography entry of `rid` from counting as one: the element with id
+    bib.<rid>, else an <li> or ltx_bibitem element with id <rid> (no prefix). None when there is no such element."""
+    unprefixed = p.id_elements.get(rid)
+    if f"bib.{rid}" in p.id_elements:
+        element_id = f"bib.{rid}"
+    elif unprefixed and (unprefixed[0] == "li" or "ltx_bibitem" in unprefixed[1]):
+        element_id = rid
+    else:
+        return None
+    tag, cls = p.id_elements[element_id]
+    lacks = [] if tag == "li" else [f"is a <{tag}>, not an <li>"]
+    if "ltx_bibitem" not in cls:
+        lacks.append('lacks class "ltx_bibitem"')
+    if element_id != f"bib.{rid}":
+        lacks.append('lacks the "bib." id prefix')
+    shown = f'<{tag} id="{element_id}"' + (f' class="{cls[:60]}"' if cls else "") + ">"
+    return f"{shown} {' and '.join(lacks)}"
+
+
 def validate_report(sub: Path, case_id: Optional[str], profiles: Dict[str, Any], errors: List[str],
-                    oj: Optional[Dict[str, Any]] = None) -> None:
+                    oj: Optional[Dict[str, Any]] = None, warnings: Optional[List[str]] = None) -> None:
+    # The report's arXiv HTML structure and the cross-references between references.yaml, the bibliography and the
+    # citations are recorded as warnings: a formatting slip there does not keep the submitted code from being scored
+    # (user, 2026-11-05). Missing files, external resources and the changes list stay errors.
+    warn = warnings if warnings is not None else []
     declared = ((oj or {}).get("submission") or {}).get("report_profile")
     expected = profile_for(case_id or "", profiles) if case_id else declared
     if case_id and declared and declared != expected:
@@ -161,14 +218,19 @@ def validate_report(sub: Path, case_id: Optional[str], profiles: Dict[str, Any],
         if declared_case and declared_case not in (case_id, "<CASE_ID>", "⟨CASE_ID⟩"):
             errors.append(f"report/index.html abench-case-id={declared_case!r} does not match {case_id!r}")
     # The bibliography counts by its ltx_bibitem entries; the section's own ltx_bibliography class is not required.
-    for cls in ("ltx_document", "ltx_title_document", "ltx_abstract", "ltx_section", "ltx_bibitem"):
+    unclassed = sum(1 for i, (_, c) in p.id_elements.items() if i.startswith("bib.") and "ltx_bibitem" not in c)
+    for cls, where in STRUCTURE_CLASSES.items():
         if cls not in p.classes:
-            errors.append(f"report/index.html lacks arXiv HTML structure: .{cls}")
+            warn.append(f'report/index.html lacks arXiv HTML structure: no element has class "{cls}" (expected on '
+                        f'{where}, as in the report template)'
+                        + (f'; {unclassed} element(s) with id "bib.…" lack it'
+                           if cls == "ltx_bibitem" and unclassed else ""))
     for anchor in prof["required_anchors"]:
         if anchor not in p.ids:
-            errors.append(f"report/index.html lacks required anchor #{anchor}")
+            warn.append(f'report/index.html lacks required anchor #{anchor}: no element has id "{anchor}" '
+                        f'(expected {_anchor_element(anchor)})')
     for anchor in sorted(set(p.duplicate_ids)):
-        errors.append(f"report/index.html has duplicate id: {anchor}")
+        warn.append(f"report/index.html has duplicate id: {anchor}")
     cl = prof.get("changes_list")
     if cl:
         items = [i for i in (p.changes or []) if i["text"].strip()]
@@ -181,11 +243,6 @@ def validate_report(sub: Path, case_id: Optional[str], profiles: Dict[str, Any],
                 if not i["code"]:
                     errors.append(f'report/index.html: change {n} in <ol id="changes"> has no code location '
                                   '(a <code> element naming the file and function)')
-    tokens = [t.lower() for t in profiles.get("forbidden_heading_tokens", [])]
-    for h in p.headings:
-        hit = [t for t in tokens if re.search(rf"\b{re.escape(t)}(?:s|al)?\b", h, re.I)]
-        if hit:
-            errors.append(f"report/index.html contains a forbidden section \"{h}\" (the report covers design rationale only, not {hit[0]})")
     for t in sorted(set(p.forbidden_tags)):
         errors.append(f"report/index.html may not use <{t}>; the report must be offline and self-contained")
     for e in p.external:
@@ -216,16 +273,26 @@ def validate_report(sub: Path, case_id: Optional[str], profiles: Dict[str, Any],
         seen.add(rid)
         for k in ("title", "year", "used_for"):
             if not r.get(k):
-                errors.append(f"references[{rid}] lacks {k}")
+                warn.append(f"references[{rid}] lacks {k}")
         if not any(r.get(k) for k in ("arxiv", "doi", "url")):
-            errors.append(f"references[{rid}] must give one of arxiv, doi or url")
+            warn.append(f"references[{rid}] must give one of arxiv, doi or url")
+    # A bibliography entry is an <li> whose class contains ltx_bibitem and whose id is bib.<id>; each hint names the
+    # element that comes closest and what it lacks, or that no element has the id.
     bib = set(p.bib_ids)
     for rid in sorted(seen - bib):
-        errors.append(f"{rid} in references.yaml does not appear in the report bibliography (needs <li id=\"bib.{rid}\">)")
+        miss = _bib_near_miss(p, rid)
+        warn.append(f"{rid} in references.yaml is not counted as a report bibliography entry: {miss}; expected {_bib_entry(rid)}"
+                    if miss else f'{rid} in references.yaml does not appear in the report bibliography: no element has '
+                                 f'id "bib.{rid}"; expected {_bib_entry(rid)}')
     for rid in sorted(bib - seen):
-        errors.append(f"report bibliography entry bib.{rid} is not registered in references.yaml")
+        warn.append(f'report bibliography entry <li id="bib.{rid}"> is not registered in references.yaml; expected an '
+                    f"entry with id: {rid}")
     for rid in sorted(set(p.cite_targets) - bib):
-        errors.append(f"citation #bib.{rid} in the body has no bibliography entry")
+        miss = _bib_near_miss(p, rid)
+        warn.append(f"citation #bib.{rid} in the body does not resolve to a bibliography entry: {miss}; expected "
+                    f"{_bib_entry(rid)}" if miss else
+                    f'citation #bib.{rid} in the body has no bibliography entry: no element has id "bib.{rid}"; '
+                    f"expected {_bib_entry(rid)}")
 
 
 def validate_layout(sub: Path, oj: Optional[Dict[str, Any]], errors: List[str]) -> None:
@@ -282,7 +349,27 @@ def validate_layout(sub: Path, oj: Optional[Dict[str, Any]], errors: List[str]) 
                 errors.append(f"top-level file not allowed: {r} (allowed: {', '.join(allowed)})")
 
 
-def validate_submission_dir(submission: Path, expected_case_id: Optional[str] = None, **_: Any) -> List[str]:
+def report_heading_warnings(submission: Path) -> List[str]:
+    """Report headings that name experiments or results (spec/report_profiles.yaml forbidden_heading_tokens). The
+    agent-visible rule is semantic (the report covers the design, not experiments or results) and the token list is
+    not published, so a hit is recorded as a warning for review, not a format error (user, 2026-11-04)."""
+    html_path = Path(submission) / "report" / "index.html"
+    if not html_path.is_file():
+        return []
+    p = _Report()
+    p.feed(html_path.read_text(encoding="utf-8", errors="replace"))
+    tokens = [t.lower() for t in load_profiles().get("forbidden_heading_tokens", [])]
+    warnings = []
+    for h in p.headings:
+        hit = [t for t in tokens if re.search(rf"\b{re.escape(t)}(?:s|al)?\b", h, re.I)]
+        if hit:
+            warnings.append(f"report/index.html heading \"{h}\" names {hit[0]}; the report covers design rationale only")
+    return warnings
+
+
+def validate_submission_dir(submission: Path, expected_case_id: Optional[str] = None,
+                            warnings: Optional[List[str]] = None, **_: Any) -> List[str]:
+    """Format errors of a submission; findings recorded only as warnings are appended to `warnings` when given."""
     errors: List[str] = []
     sub = Path(submission)
     if not sub.is_dir():
@@ -290,7 +377,7 @@ def validate_submission_dir(submission: Path, expected_case_id: Optional[str] = 
     profiles = load_profiles()
     oj = load_oj(expected_case_id)
     validate_layout(sub, oj, errors)
-    validate_report(sub, expected_case_id, profiles, errors, oj)
+    validate_report(sub, expected_case_id, profiles, errors, oj, warnings)
     return errors
 
 
@@ -299,8 +386,10 @@ def main() -> int:
     ap.add_argument("--submission", required=True)
     ap.add_argument("--case-id")
     a = ap.parse_args()
-    errs = validate_submission_dir(Path(a.submission), a.case_id)
-    print(json.dumps({"valid": not errs, "errors": errs}, ensure_ascii=False, indent=2))
+    warns: List[str] = []
+    errs = validate_submission_dir(Path(a.submission), a.case_id, warns)
+    warns += report_heading_warnings(Path(a.submission))
+    print(json.dumps({"valid": not errs, "errors": errs, "warnings": warns}, ensure_ascii=False, indent=2))
     return 0 if not errs else 1
 
 

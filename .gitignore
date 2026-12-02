@@ -5,6 +5,8 @@
 /sandbox/models/
 /sandbox/judge_models/
 /sandbox/.prepare/
+# frozen data and activation of each case (tools/catalog.py:effective_oj overlays them on oj.yaml)
+/cases/*/case/data_lock.yaml
 *.key
 *.enc
 /.env
@@ -25,3 +27,8 @@ __pycache__/
 /spec/env/images.local.lock.yaml
 /spec/env/.image-locks.lock
 /exports/
+
+# Operator handoff notes and scripts: internal hosts, paths and proxy
+/AGENTS.md
+/CLAUDE.md
+/tools/dev/ops/

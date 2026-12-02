@@ -6,7 +6,7 @@ The evaluator does not train. One stage, "predict":
   timed   import model.py, load(checkpoint_dir, device) -> model                        (load time, killed at 300 s)
   finish  for each molecule: predict(model, molecule, z, pos) on the held-out configurations (energies and forces,
           timed per configuration); then md.run: Langevin dynamics at 500 K, 0.5 fs steps, for MD_STEPS steps from 4
-          held-out configurations, with the forces of predict(); the stable time of each trajectory  (all ≤ 2,400 s)
+          held-out configurations, with the forces of predict(); the stable time of each trajectory  (all ≤ 4,800 s)
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ MD_STEPS, N_MD = 20000, 4                    # 10 ps
 PARAMS = {"molecules": list(MOLECULES), "md_steps": MD_STEPS, "md_dt_fs": md.DT, "md_temperature": md.TEMPERATURE,
           "md_friction": md.GAMMA, "bond_tolerance": md.BOND_TOLERANCE, "trajectories": N_MD}
 HELD_OUT_KEYS = [f"{m}_{k}" for m in MOLECULES for k in ("pos_test", "md_x0")]
-PIPELINE = [{"stage": "predict", "timeout": 300 + 2400, "finish_cap": 2400, "tail_slack": 10, "threads": 8,
+PIPELINE = [{"stage": "predict", "timeout": 300 + 4800, "finish_cap": 4800, "tail_slack": 10, "threads": 8,
              "held_out": True, "models": False}]
 
 

@@ -42,8 +42,8 @@ Terms such as "reference pool", "overall score formula" and "precomputed" are ne
 - `harness/`: interface notes, sandbox guide, and a self-check script shared with the judge (timed tasks must share the same timing code).
   Standard cases built on the shared kit expose `stages.py` (the pipeline), `metrics.py` (the metric code), `abench_stage.py`,
   `abench_metrics.py`, `selfcheck.py` and `submission_rules.json`, so the agent can read exactly how it will be judged.
-- Data preparation from official, verified sources: `tools/prepare/<case>.py` run through `tools/prepare/run.py` (standard cases;
-  hashes go to `case/data_lock.yaml` and are merged into `oj.yaml`), or `tools/prepare_<case>.py` (IC-SPD-001, DS-GBM-001).
+- Data preparation from official, verified sources: `tools/prepare/<case>.py` run through `tools/prepare/run.py` (every case,
+  IC-SPD-001 included; hashes go to the git-ignored `case/data_lock.yaml`, which readers overlay on `oj.yaml`).
 
 ## 4. Checks
 

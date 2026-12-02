@@ -53,7 +53,7 @@ The full reference is `interface/interface.md`. `abench_stage.py`, `stages.py` a
 
 **Timing and decision**
 
-- Loading, prediction and the dynamics run in a new process with empty cache directories on the reference GPU and 8 CPU threads, timed by the evaluator's parent process (`interface/abench_stage.py`); prediction and the five dynamics runs must finish within 2,400 seconds.
+- Loading, prediction and the dynamics run in a new process with empty cache directories on the reference GPU and 8 CPU threads, timed by the evaluator's parent process (`interface/abench_stage.py`); prediction and the five dynamics runs must finish within 4,800 seconds.
 - A submission is valid only if the stability threshold holds; valid submissions are ranked by mean force MAE. Differences inside the 95% interval over configurations reported with the score are treated as ties.
 - If loading, prediction or the dynamics crashes, exceeds a time limit or returns arrays of the wrong shape, the submission is invalid.
 - The final ABench score is driven mainly by the mean force MAE, and also considers how different the model is from existing ones and the quality of the sources cited in the design report; the exact weights are not published.

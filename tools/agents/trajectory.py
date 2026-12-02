@@ -371,3 +371,190 @@ def summarize_zcode(raw: bytes, stderr: bytes = b'') -> dict[str, Any] | None:
             s.final, s.finished = str(e.get('response', '')), True
             s.add_usage({k: v for k, v in (e.get('usage') or {}).items() if k.endswith('Tokens')})
     return s.result()
+
+
+# agy failures: agy's own texts first (several match no generic keyword), then its AGY_ERROR status, then the generic
+# classifier. Texts from the CLI's strings and observed runs; the subscription ones are unverified until a login.
+AGY_TEXTS = (
+    ('provider_auth', ('authentication required', 'authentication failed', 'authentication expired', 'log back in',
+                       'no valid oauth token', 'oauth session expired', 'please sign in', 'not logged in')),
+    ('provider_quota', ('quota_exhausted', 'quota exhausted', 'exhausted your quota', 'insufficient credits')),
+    ('provider_unavailable', ('capacity_exhausted', 'model_capacity', 'error sending request', 'proxyconnect')),
+    ('model_not_found', ('not among the models available', 'unknown model name')),
+)
+
+
+def agy_error_type(code, retryable, status, text):
+    """error_type of one agy failure: its HTTP code (when AGY_ERROR's code_kind is http), whether agy called it
+    retryable, its status name (UNAUTHENTICATED, RESOURCE_EXHAUSTED, ...) and its message."""
+    from .errors import classify
+    lowered = str(text or '').lower()
+    for kind, words in AGY_TEXTS:
+        if any(w in lowered for w in words):
+            return kind
+    if code == 429 or status == 'RESOURCE_EXHAUSTED':
+        # agy retries a rate limit for about 150 s (retryable); a quota that ran out is reported at once
+        return 'provider_quota' if retryable is False and 'quota' in lowered else 'provider_rate_limit'
+    if code in (401, 403) or status in ('UNAUTHENTICATED', 'PERMISSION_DENIED'):
+        return 'provider_auth'
+    if code == 404 or status == 'NOT_FOUND':
+        return 'model_not_found'
+    if code == 402:
+        return 'provider_quota'
+    if (code or 0) >= 500 or status in ('UNAVAILABLE', 'INTERNAL', 'DEADLINE_EXCEEDED'):
+        return 'provider_unavailable'
+    return classify(code, lowered)
+
+
+def agy_diagnostics(stderr: bytes):
+    """agy's last AGY_ERROR record on stderr, or failing that its last `error:` line (e.g. not logged in)."""
+    text = stderr.decode('utf-8', 'replace')
+    for line in reversed(text.splitlines()):
+        if line.startswith('AGY_ERROR:'):
+            try:
+                record = json.loads(line.split(':', 1)[1])
+            except ValueError:
+                continue
+            if isinstance(record, dict):
+                return record
+    lines = re.findall(r'^(?:error|Error): (.+)$', text, re.MULTILINE)
+    return {'short_error': lines[-1]} if lines else None
+
+
+def summarize_agy(raw: bytes, stderr: bytes = b'', expected_tools=None, provider_tool=None) -> dict[str, Any] | None:
+    """`agy --output-format stream-json`: one {"event": KIND, KIND: {...}} object per line, KIND init (cwd, tools,
+    permission_mode, model), step_update (conversation_id, step_index, state ACTIVE|DONE|ERROR, step_type, tool_name,
+    tool_info, text_delta, usage) or result (status SUCCESS|ERROR, response, error, num_turns, usage). A failed login
+    gives a result without init; non-JSON lines are skipped. Provider failures are on stderr (AGY_ERROR: {...}).
+
+    provider_tools lists each step of a tool provider_tool() names (search_web, ...) whose last state was not ERROR:
+    a denied call ends ERROR at once, so DONE or a dangling ACTIVE means it ran. tool_list compares init.tools with
+    expected_tools. Subagents' own steps are only in their transcripts (summarize_agy_transcripts)."""
+    s = _Summary()
+    steps, provider, offered, requested, reply, subagents = set(), {}, None, None, [], set()
+    for e in s.rows(raw):
+        kind = e.get('event')
+        body = e.get(kind) if isinstance(e.get(kind), dict) else {}
+        if kind == 'init':
+            offered, requested = body.get('tools'), body.get('model')
+        elif kind == 'step_update':
+            key = (body.get('conversation_id'), body.get('step_index'))
+            info = body.get('tool_info') if isinstance(body.get('tool_info'), dict) else {}
+            name = body.get('tool_name') or info.get('name')
+            if body.get('step_type') in ('tool', 'subagent') and name:
+                if key not in steps:                  # ACTIVE, then DONE or ERROR, for the same step
+                    steps.add(key)
+                    parameters = info.get('parameters') if isinstance(info.get('parameters'), dict) else {}
+                    s.tool(name, parameters.get('CommandLine') if name == 'run_command' else None)
+                if provider_tool and provider_tool(name):
+                    provider[key] = {'tool': name, 'conversation_id': key[0], 'step_index': key[1],
+                                     'state': body.get('state'), 'source': 'stdout'}
+            if body.get('step_type') == 'agent_response' and body.get('text_delta'):
+                reply.append(str(body['text_delta']))
+            info = body.get('subagent_info') if isinstance(body.get('subagent_info'), dict) else {}
+            subagents.update(str(a['conversation_id']) for a in info.get('subagents') or []
+                             if isinstance(a, dict) and a.get('conversation_id'))
+        elif kind == 'result':
+            s.finished = True
+            s.final = str(body.get('response') or ''.join(reply)).strip()
+            s.turns = body.get('num_turns') or s.turns
+            s.add_usage(body.get('usage'))
+            if body.get('status') != 'SUCCESS':
+                s.error = str(body.get('error') or body.get('status') or 'agy reported an error')[:500]
+    diagnostics = agy_diagnostics(stderr)
+    # AGY_ERROR is printed when agy gives up, so it explains an unfinished run too; a loose `error:` line only
+    # explains a failed result or a run that printed nothing else.
+    if s.error or not s.finished and diagnostics and ('status' in diagnostics or not s.events):
+        info = diagnostics or {}
+        code = info.get('error_code') if info.get('code_kind') == 'http' else None
+        message = str(info.get('short_error') or s.error or '')
+        kind = agy_error_type(code, info.get('retryable'), info.get('status'), message)
+        if kind is None and s.error and s.error != message:
+            kind = agy_error_type(code, info.get('retryable'), info.get('status'), s.error)
+        if kind and kind != 'context_length':          # context_length is the agent's own failure
+            s.provider = {'status': code, 'message': message[:500], 'error_type': kind, 'terminal': True}
+    summary = s.result()
+    if summary is None:
+        if not diagnostics:
+            return None
+        s.events = 1                 # no stdout event, only agy's stderr diagnostics: a failed run with its cause
+        summary = {**s.result(), 'events': 0}
+    summary['requested_model'] = requested
+    summary['subagents'] = sorted(subagents)       # their own steps are only in their transcripts
+    summary['cli_error'] = {k: diagnostics.get(k) for k in ('status', 'error_code', 'code_kind', 'retryable')} \
+        if diagnostics and 'status' in diagnostics else None
+    summary['provider_tools'] = {'completed': [v for v in provider.values() if v['state'] != 'ERROR'],
+                                 'denied': sum(v['state'] == 'ERROR' for v in provider.values())}
+    summary['tool_list'] = None             # no init event (e.g. a failed login) or no pinned list
+    if offered is not None and expected_tools is not None:
+        tools, pinned_tools = set(map(str, offered)), set(expected_tools)
+        summary['tool_list'] = {'count': len(tools), 'matches_pinned': tools == pinned_tools,
+                                'added': sorted(tools - pinned_tools), 'removed': sorted(pinned_tools - tools)}
+    return summary
+
+
+def summarize_agy_transcripts(directory, provider_tool=None, preflight_prompt=None) -> dict[str, Any] | None:
+    """agy's conversation transcripts (.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/
+    transcript_full.jsonl, one per conversation, subagents included): responses, tool calls, tokens and the models
+    that answered, which stdout names only as requested. A PLANNER_RESPONSE lists its tool_calls; the steps that follow
+    execute them in order, status DONE or ERROR. The preflight's conversation (its first message is preflight_prompt)
+    is counted apart."""
+    from pathlib import Path
+    root = Path(directory)
+    files = sorted(p for p in root.glob('.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript_full.jsonl')
+                   if p.is_file() and not p.is_symlink())
+    if not files:
+        return None
+    out = {'files': [p.relative_to(root).as_posix() for p in files], 'conversations': 0, 'preflight_conversations': 0,
+           'conversation_ids': [], 'responses': 0, 'tool_calls': {}, 'usage': {}, 'actual_models': [], 'readable': True}
+    models, completed, denied = set(), [], 0
+    for path in files:
+        conversation = path.parents[2].name
+        rows = []
+        try:
+            for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    rows.append(row)
+        except OSError as exc:
+            out['readable'], out['error'] = False, f'{path.name}: {type(exc).__name__}: {exc}'[:300]
+            continue
+        first = next((r for r in rows if r.get('type') == 'USER_INPUT'), {})
+        if preflight_prompt and preflight_prompt in str(first.get('content', '')):
+            out['preflight_conversations'] += 1
+            continue
+        out['conversations'] += 1
+        out['conversation_ids'].append(conversation)
+        pending = []
+        for row in rows:
+            if row.get('type') == 'PLANNER_RESPONSE':
+                out['responses'] += 1
+                if isinstance(row.get('model'), str):
+                    models.add(row['model'])
+                for key in ('input_tokens', 'output_tokens', 'cache_read_tokens', 'thinking_tokens'):
+                    if isinstance(row.get(key), int) and not isinstance(row.get(key), bool):
+                        out['usage'][key] = out['usage'].get(key, 0) + row[key]
+                calls = [c for c in row.get('tool_calls') or [] if isinstance(c, dict)]
+                for call in calls:
+                    name = str(call.get('name', '?'))
+                    out['tool_calls'][name] = out['tool_calls'].get(name, 0) + 1
+                pending = [str(c.get('name', '?')) for c in calls]
+            elif pending and row.get('source') == 'MODEL':
+                name = pending.pop(0)
+                if provider_tool and provider_tool(name):
+                    if row.get('status') == 'ERROR':
+                        denied += 1
+                    else:
+                        completed.append({'tool': name, 'conversation_id': conversation, 'step_index': row.get('step_index'),
+                                          'state': row.get('status'), 'source': path.relative_to(root).as_posix()})
+        for name in pending:                     # requested last and never recorded as finished
+            if provider_tool and provider_tool(name):
+                completed.append({'tool': name, 'conversation_id': conversation, 'step_index': None,
+                                  'state': 'unfinished', 'source': path.relative_to(root).as_posix()})
+    out['actual_models'] = sorted(models)
+    if provider_tool:
+        out['provider_tools'] = {'completed': completed, 'denied': denied}
+    return out

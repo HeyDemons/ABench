@@ -22,13 +22,20 @@ def checked_path(text):
     return value
 
 
+def single_url(url):
+    """Whether url is one http(s) URL with a host; a description such as 'https://x/a.zip and b.zip' is not."""
+    from urllib.parse import urlsplit
+    return bool(re.fullmatch(r'https?://\S+', url) and urlsplit(url).netloc)
+
+
 def files(source):
     """Yield URL, raw-relative path, checksum fields; explicit raw_path always wins over legacy notes.
 
     A tree's files accepts legacy strings, {remote: raw_path-or-mapping}, or mappings with path/raw_path/checksums.
+    A url that is not a single URL describes a manual download: nothing to fetch.
     """
     url = str(source.get('url') or '')
-    if not url.startswith('http'):
+    if not url.startswith('http') or not single_url(url):
         return []
     tree = HF_TREE.match(url)
     note = re.search(r'\bRAW/(\S+)', str(source.get('note') or ''))

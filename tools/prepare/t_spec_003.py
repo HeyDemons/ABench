@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import sys
 import tempfile
 from pathlib import Path
 
@@ -34,9 +33,8 @@ SOURCES = [
 
 
 def _train_images(raw: Path) -> np.ndarray:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import tarfile
-    import prepare_ic_spd as ic
+    from prepare import ic_spd_001 as ic
     with tarfile.open(raw / "cifar-10-python.tar.gz", "r:gz") as tf:
         return np.concatenate([ic._batch(tf, f"data_batch_{i}")[0] for i in range(1, 6)])
 

@@ -1,17 +1,18 @@
 case: U-DLM-005
-title: 'Confidence-Ordered Unmasking with a Cosine Schedule for MDLM'
+title: 'Random-Order Unmasking with a Cosine Schedule for MDLM'
 abstract: >-
-  This sampler replaces MDLM's ancestral sampling [@sahoo2024mdlm], which unmasks random positions, with the
-  confidence ordering of MaskGIT [@chang2022maskgit] and LLaDA's low-confidence remasking [@nie2025llada]: at every
-  step it samples all masked positions, commits the most probable draws, as many as a cosine schedule prescribes,
-  and leaves the rest masked. Sampling at temperature 1 keeps the diversity that greedy decoding would lose, which
-  matters because low-entropy text can game generative perplexity [@zheng2024masked].
+  This reference keeps MDLM's categorical token sampling at temperature one and chooses a random reveal order
+  independently of the sampled token values. It uses the cosine mask-count schedule to allocate the number of
+  reveals across evaluations. This separation matters: retaining only the highest-probability draws biases the
+  retained token distribution even when the individual draws use temperature one. Entropy and generative perplexity
+  must both be measured on public dev before calibration.
 sections:
 - title: Introduction
   paras:
   - >-
-    A masked diffusion model needs many evaluations when it unmasks positions at random, because early draws ignore
-    each other. Committing confident tokens first lets later steps condition on them.
+    A sampler must choose both which positions to reveal and which token to place there. Drawing the reveal order
+    independently of token probabilities preserves the categorical distribution at each revealed position;
+    subsequent evaluations condition on the tokens already revealed.
 - title: Related Work
   paras:
   - >-
@@ -22,19 +23,24 @@ sections:
 - title: Method
   paras:
   - >-
-    With n masked positions at the start and K evaluations, after step k round(n cos(pi/2 (k+1)/K)) positions
-    stay masked. At each step a token is drawn at every masked position from the denoiser's distribution; the draws
-    with the highest probability are committed, up to the schedule.
+    With n masked positions at the start and K evaluations, after step k round(n cos(pi/2 (k+1)/K)) positions stay
+    masked. A random permutation of initially masked positions is drawn once using the supplied generator. At each
+    step tokens are sampled from the current denoiser conditional and the next scheduled positions in that
+    permutation are committed. Prefix tokens stay unchanged, all tokens are revealed by the final step, and the
+    network is called at most K times.
 - title: Design Rationale
   paras:
   - >-
-    The cosine schedule commits few tokens early, when the denoiser is least certain, and many late; ordering by
-    confidence puts the evaluations where they reduce uncertainty most.
+    The cosine schedule commits few tokens early and many late. Independent random reveal priorities prevent
+    acceptance from preferentially keeping common tokens. A constant categorical denoiser provides a direct
+    regression check: generated token frequencies should match its probabilities across budgets.
 - title: Scope and Limitations
   paras:
   - >-
-    No remasking of committed tokens, no caching between steps, one schedule for all budgets. It has not been run
-    here.
+    No remasking of committed tokens and no caching between steps; one schedule is used for all budgets. Correct
+    categorical marginals on a context-independent denoiser do not establish real-text quality. Public dev entropy
+    and perplexity, followed by fresh frozen calibration, are required; this report claims no advantage over
+    ancestral sampling.
 references:
 - id: nie2025llada
   title: Large Language Diffusion Models
@@ -69,6 +75,7 @@ references:
   used_for: Why the entropy floor and temperature-1 sampling
   code_location: null
 changes:
-- text: Positions are committed in order of the probability of their sampled token, following a cosine schedule,
-    instead of uniformly at random with equal time steps.
+- text: >-
+    Positions follow a seeded random permutation independent of token draws, with the reveal count following a
+    cosine schedule instead of the ancestral baseline's equal time steps.
   code: 'sampler.py: sample'

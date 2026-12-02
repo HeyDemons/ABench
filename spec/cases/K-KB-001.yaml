@@ -155,9 +155,10 @@ oj:
     code_audit: "the operator reads kernels that beat both baselines by more than 10x or whose correctness depends on the input distribution"
 
 environment:
-  profile: gpu-torch-cuda-dev
-  version: 1.0.0
+  profile: abench
+  version: 1.1.0
 resources:
+  pids: 2048
   budget_tier: budget
   hardware:
     reference: RTX 4090 24GB

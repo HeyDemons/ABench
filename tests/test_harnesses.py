@@ -53,18 +53,20 @@ class HarnessAdapterTest(unittest.TestCase):
         self.assertEqual(set(HARNESSES), set(pins))
         defaults = {'claude': ('claude-opus-5-5', 'api.anthropic.com'), 'codex': ('gpt-6-astra', 'api.openai.com'),
                     'gemini': ('gemini-4-argon', 'generativelanguage.googleapis.com'),
-                    'dsh': ('deepseek-flash', 'api.deepseek.com'), 'zcode': ('GLM-5.3', 'api.z.ai')}
+                    'dsh': ('deepseek-flash', 'api.deepseek.com'), 'zcode': ('GLM-5.3', 'api.z.ai'),
+                    'agy': ('gemini-4-neon-high', 'cloudcode-pa.googleapis.com')}
         for name in HARNESSES:
             agent = get_agent(name)
             self.assertEqual(agent.version, str(pins[name]['version']))
             ep = resolve(agent)
             self.assertEqual((ep['model'], ep['host']), defaults[name], name)
-            self.assertEqual(ep['parameters'], {'effort': 'high'}, name)
+            # agy's model id carries the effort level (tests/test_agy.py)
+            self.assertEqual(ep.get('parameters'), None if name == 'agy' else {'effort': 'high'}, name)
             pol = policy_for_case({}, name, ep)
             self.assertEqual(decide(pol, ep['host'], 443), (True, 'model_api'))
             agent.launch(self.args, self.paths, PROMPT, ep)
-        with self.assertRaisesRegex(ValueError, 'does not support openai-chat'):
-            resolve(get_agent('codex'), 'deepseek-flash-openai')
+        with self.assertRaisesRegex(ValueError, 'does not support anthropic'):
+            resolve(get_agent('codex'), 'deepseek-flash')
         with self.assertRaisesRegex(ValueError, 'does not support anthropic'):
             resolve(get_agent('gemini'), 'claude-opus-5-5')
 
@@ -127,6 +129,67 @@ class HarnessAdapterTest(unittest.TestCase):
             self.assertEqual(route['models'][0]['reasoningEfforts'], {'high': 'high'})
             self.assertEqual(doc['agent-default-model']['provider'], 'abench')
 
+    def test_dsh_compat_switch_reaches_only_the_endpoints_that_set_it(self):
+        dsh = get_agent('dsh')
+        for api in ('openai-chat', 'openai-responses'):
+            for value in (False, True):
+                with self.subTest(api=api, value=value):
+                    plain = endpoint(api, 'other-model')
+                    launch = dsh.launch(self.args, self.paths, PROMPT, {**plain, 'compat': {'supports_developer_role': value}})
+                    doc = {e['id']: e['config'] for e in yaml.safe_load(launch.files['.dsh-abench/patch.yml'])}
+                    model = doc['llm-pi-ai']['providers']['abench']['models'][0]
+                    self.assertEqual(model, {'id': 'other-model', 'reasoning': True, 'reasoningEfforts': {'high': 'high'},
+                                             'compat': {'supportsDeveloperRole': value}})
+                    # Without the switch (or with an empty one) the patch is exactly what it was before compat existed.
+                    expected = yaml.safe_load(launch.files['.dsh-abench/patch.yml'])
+                    del expected[0]['config']['providers']['abench']['models'][0]['compat']
+                    for other in (plain, {**plain, 'compat': {}}):
+                        self.assertEqual(dsh.launch(self.args, self.paths, PROMPT, other).files,
+                                         {'.dsh-abench/patch.yml': yaml.safe_dump(expected, sort_keys=False)})
+        # DSH's DeepSeek route and its other pi-ai protocols have no developer role: refused, never ignored.
+        for api, model in (('anthropic', 'deepseek-flash'), ('anthropic', 'claude-sonnet-4-5'), ('gemini', 'gemini-4-argon')):
+            with self.subTest(api=api, model=model), self.assertRaisesRegex(ValueError, 'supports_developer_role only on'):
+                dsh.launch(self.args, self.paths, PROMPT,
+                           {**endpoint(api, model), 'compat': {'supports_developer_role': False}})
+        for name in HARNESSES:
+            if name == 'dsh':
+                continue
+            agent = get_agent(name)
+            ep = {**endpoint(agent.protocols[0]), 'parameters': {}, 'compat': {'supports_developer_role': False}}
+            with self.subTest(harness=name), self.assertRaisesRegex(ValueError, 'cannot apply model compat options'):
+                agent.launch(self.args, self.paths, PROMPT, ep)
+        self.assertEqual(dsh.capabilities()['compat'], ['supports_developer_role'])
+        self.assertEqual(get_agent('claude').capabilities()['compat'], [])
+
+    def test_models_yaml_compat_is_validated_and_recorded_only_when_set(self):
+        models = yaml.safe_load((ROOT / 'spec/models.yaml').read_text())['models']
+        self.assertFalse([name for name, cfg in models.items() if 'compat' in cfg])      # no shipped entry sets it
+        dsh = get_agent('dsh')
+        for name, cfg in models.items():
+            if cfg['api'] in dsh.protocols and not cfg.get('auth'):
+                with self.subTest(model=name):
+                    ep = resolve(dsh, name)
+                    self.assertNotIn('compat', ep)
+                    self.assertNotIn('compat', dsh.launch(self.args, self.paths, PROMPT, ep).files['.dsh-abench/patch.yml'])
+        gateway = {'api': 'openai-chat', 'base_url': 'https://gateway.example.com/v1', 'model': 'm', 'key_env': 'TEST_KEY',
+                   'parameters': {'effort': 'high'}}
+        cases = {'plain': (gateway, None), 'switch': ({**gateway, 'compat': {'supports_developer_role': False}}, None),
+                 'unknown': ({**gateway, 'compat': {'supports_store': False}}, 'compat takes only'),
+                 'string': ({**gateway, 'compat': {'supports_developer_role': 'no'}}, 'compat takes only'),
+                 'list': ({**gateway, 'compat': ['supports_developer_role']}, 'compat takes only')}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'models.yaml'
+            path.write_text(yaml.safe_dump({'schema': 'abench.models/v1', 'models': {k: v for k, (v, _) in cases.items()}}))
+            for name, (cfg, error) in cases.items():
+                with self.subTest(case=name):
+                    if error:
+                        with self.assertRaisesRegex(ValueError, error):
+                            resolve(dsh, name, path=path)
+                        continue
+                    ep = resolve(dsh, name, path=path)
+                    self.assertEqual(ep.get('compat'), cfg.get('compat'))
+                    self.assertEqual('compat' in ep, 'compat' in cfg)
+
     def test_zcode_keyless_template_and_prompt_argument(self):
         zcode = get_agent('zcode')
         launch = zcode.launch(self.args, self.paths, PROMPT, endpoint('openai-chat', 'GLM-5.3', 'https://api.z.ai/api/paas/v4'))
@@ -169,8 +232,40 @@ class WebToolPolicyTest(unittest.TestCase):
         zcode = self.launch('zcode', 'openai-chat', 'GLM-5.3')
         self.assertEqual(zcode.argv[zcode.argv.index('--disallowed-tools') + 1], 'WebSearch')
         expected = {'claude': ('WebSearch',), 'codex': ('web_search',), 'gemini': ('google_web_search', 'web_fetch'),
-                    'dsh': ('web_search',), 'zcode': ('WebSearch',)}
+                    'dsh': ('web_search',), 'zcode': ('WebSearch',),
+                    'agy': get_agent('agy').disabled_tools}       # checked tool by tool in tests/test_agy.py
         self.assertEqual({n: get_agent(n).disabled_tools for n in HARNESSES}, expected)
+
+    def test_provider_tools_on_lifts_every_restriction(self):
+        """ABENCH_ALLOW_PROVIDER_TOOLS=1 (args.provider_tools = 'on', set by the runner) turns each harness's
+        provider-side tools on; without it (or 'off') the launch is the default one checked above."""
+        self.args.provider_tools = 'on'
+        claude = self.launch('claude', 'anthropic')
+        self.assertNotIn('--disallowedTools', claude.argv)
+        self.assertEqual(json.loads(claude.files['.claude/settings.json']), {'skipWebFetchPreflight': True})
+        self.assertIn('web_search = "live"', self.launch('codex', 'openai-responses').files['.codex/config.toml'])
+        gemini = json.loads(self.launch('gemini', 'gemini').files['.gemini/settings.json'])
+        self.assertEqual(gemini['tools']['exclude'], [])
+        patch_doc = {e['id']: e['config'] for e in yaml.safe_load(self.launch('dsh', 'anthropic', 'deepseek-flash').files['.dsh-abench/patch.yml'])}
+        self.assertEqual(patch_doc['tool-web'], {'search': True, 'fetch': True})
+        self.assertNotIn('--disallowed-tools', self.launch('zcode', 'openai-chat', 'GLM-5.3').argv)
+        self.assertEqual({n: get_agent(n).blocked_tools(self.args) for n in HARNESSES}, {n: () for n in HARNESSES})
+        self.args.provider_tools = 'off'
+        self.assertEqual({n: get_agent(n).blocked_tools(self.args) for n in HARNESSES},
+                         {n: get_agent(n).disabled_tools for n in HARNESSES})
+
+    def test_provider_tools_setting_and_label(self):
+        from agents.base import provider_tools_allowed
+        from agents.models import label
+        self.assertEqual([provider_tools_allowed(e) for e in ({}, {'ABENCH_ALLOW_PROVIDER_TOOLS': '0'},
+                                                             {'ABENCH_ALLOW_PROVIDER_TOOLS': '1'})], [False, False, True])
+        with self.assertRaisesRegex(ValueError, 'must be 1'):
+            provider_tools_allowed({'ABENCH_ALLOW_PROVIDER_TOOLS': 'true'})
+        self.assertEqual(label('deepseek-flash'), 'deepseek-flash')
+        self.assertEqual(label('deepseek-flash', provider_tools=True), 'deepseek-flash+provider-tools')
+        self.assertEqual(label('deepseek-flash', 'https://other.invalid/v1', provider_tools=True),
+                         'deepseek-flash+custom+provider-tools')
+        self.assertIsNone(label(None, provider_tools=True))
 
     def test_zcode_gets_its_own_proxy_variables(self):
         self.assertEqual(get_agent('zcode').proxy_env('http://127.0.0.1:3128'),
@@ -207,6 +302,19 @@ class ErrorClassificationTest(unittest.TestCase):
         self.assertEqual(run_error_type('failed', {'result': {'is_error': True, 'error': 'tests failed'}}), 'agent_error')
         self.assertEqual(run_error_type('failed', {'result': {'is_error': True, 'error': 'prompt is too long'}}), 'context_length')
 
+    def test_a_transport_failure_is_not_classified_from_its_text(self):
+        """DSH's TRANSPORT failure names no cause (the 2026-11-27 proxy outage ended T-MM-004 with it): its text leaves
+        it the agent's own failure, and only the judge's check of the proxy's log (agents.scoring) can unscore it."""
+        from agents.errors import run_error_type
+        stdout = (b'{"type":"status","phase":"turn_start","turn":1}\n'
+                  b'{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"error","error":'
+                  b'{"message":"DeepSeek Messages transport failed","code":"TRANSPORT"}}}\n'
+                  b'{"type":"final","text":"Let me set up the workspace."}\n')
+        summary = get_agent('dsh').summarize(stdout, b'dsh: TRANSPORT: DeepSeek Messages transport failed\n')
+        self.assertEqual(summary['provider_error'], {'status': None, 'error_type': None, 'terminal': True,
+                                                     'message': 'TRANSPORT: DeepSeek Messages transport failed'})
+        self.assertEqual(run_error_type('failed', summary), 'agent_error')
+
     def test_message_classification(self):
         from agents.errors import classify
         cases = {(429, 'You exceeded your current quota (insufficient_quota)'): 'provider_quota',
@@ -218,11 +326,71 @@ class ErrorClassificationTest(unittest.TestCase):
         for (status, text), kind in cases.items():
             self.assertEqual(classify(status, text), kind, text)
 
+    def test_a_refused_request_format_is_a_provider_error_and_nothing_else_is(self):
+        from agents.errors import classify
+        role = 'messages[0].role: unknown variant `developer`, expected one of `system`, `user`, `assistant`, `tool`'
+        rejected = ((None, f'INVALID_REQUEST: 422 {role}'), (None, f'PI_AI_ERROR: 422 {role}'), (422, role),
+                    (None, 'INVALID_REQUEST: 400 {"error":{"message":"Unrecognized request argument supplied: store",'
+                           '"type":"invalid_request_error"}}'),
+                    (400, "Unsupported parameter: 'max_tokens' is not supported with this model. "
+                          "Use 'max_completion_tokens' instead."),
+                    (400, "Unsupported value: 'messages[0].role' does not support 'developer' with this model."),
+                    (None, 'INVALID_REQUEST: 422 unknown field `store`, expected one of `model`, `messages`'),
+                    (400, 'Extra inputs are not permitted: body.stream_options'))
+        for status, text in rejected:
+            self.assertEqual(classify(status, text), 'provider_rejected', text)
+        # Unchanged: other 400s, an oversized body, DSH's own local INVALID_REQUEST, a malformed tool call, a long
+        # context, a server error, and the same wording without an HTTP status.
+        kept = {(400, 'invalid request body'): None,
+                (None, 'INVALID_REQUEST: 413 Payload Too Large'): None,
+                (None, 'INVALID_REQUEST: pi-ai tool update references undeclared tool "bash2"'): None,
+                (None, "INVALID_REQUEST: 400 Invalid 'messages[3].tool_calls[0].function.arguments': not valid JSON"): None,
+                (400, "This model's maximum context length is 131072 tokens; unknown field `x`"): 'context_length',
+                (None, 'INVALID_REQUEST: 400 prompt is too long: 210000 tokens > 200000 maximum'): 'context_length',
+                (500, 'unknown variant `developer`'): 'provider_unavailable',
+                (None, f'PI_AI_ERROR: {role}'): None,
+                (None, 'TRANSPORT: DeepSeek Messages transport failed'): None}
+        for (status, text), kind in kept.items():
+            self.assertEqual(classify(status, text), kind, text)
+
+    def test_dsh_first_request_refused_for_its_format(self):
+        """DSH on a gateway that refuses the developer role (pi-ai route): the turn ends with the provider's 422 before
+        any model output. Synthetic on the recorded schema (tests/fixtures/harness_errors/dsh-*): an unscorable
+        provider error. The same refusal after the model answered stays the agent's own failure."""
+        from agents.errors import run_error_type
+        message = '422 messages[0].role: unknown variant `developer`, expected one of `system`, `user`, `assistant`, `tool`'
+
+        def stdout(*middle, final=''):
+            return b''.join([b'{"type":"status","phase":"turn_start","turn":1}\n',
+                             b'{"type":"status","phase":"step_start","turn":1,"step":1}\n', *middle,
+                             b'{"type":"status","phase":"step_end","turn":1,"step":1}\n',
+                             json.dumps({'type': 'status', 'phase': 'turn_end', 'turn': 1, 'reason': {
+                                 'kind': 'error', 'error': {'message': message, 'code': 'INVALID_REQUEST'}}}).encode() + b'\n',
+                             json.dumps({'type': 'final', 'text': final}).encode() + b'\n'])
+        for code in ('INVALID_REQUEST', 'PI_AI_ERROR'):
+            with self.subTest(code=code):
+                stderr = f'dsh: {code}: {message}\n'.encode()
+                summary = get_agent('dsh').summarize(stdout(), stderr)
+                self.assertEqual(summary['provider_error'], {'status': None, 'message': f'{code}: {message}',
+                                                             'error_type': 'provider_rejected', 'terminal': True})
+                self.assertEqual(run_error_type('failed', summary), 'provider_rejected')
+                self.assertEqual(run_error_type('timeout', summary), 'provider_rejected')
+                later = get_agent('dsh').summarize(stdout(b'{"type":"tool_call","tool":"bash","input":{"command":"ls"}}\n',
+                                                          final='Let me look around.'), stderr)
+                self.assertEqual(later['provider_error']['error_type'], 'provider_rejected')
+                self.assertEqual(run_error_type('failed', later), 'agent_error')
+                self.assertEqual(run_error_type('timeout', later), 'timeout')
+        used = {'provider_error': {'error_type': 'provider_rejected', 'terminal': True}, 'usage': {'outputTokens': 3},
+                'result': {'is_error': True, 'error': 'turn ended: error'}}
+        self.assertEqual(run_error_type('failed', used), 'agent_error')
+
     def test_scoring_names_provider_errors(self):
         from agents.scoring import apply_agent_attestation
         result = apply_agent_attestation({'scorable': True}, {'status': 'failed', 'error_type': 'provider_quota'})
         self.assertIn('model provider error (provider_quota)', result['scoreability_reason'])
         self.assertNotIn('agent did not finish', result['scoreability_reason'])
+        result = apply_agent_attestation({'scorable': True}, {'status': 'failed', 'error_type': 'provider_rejected'})
+        self.assertIn('model provider error (provider_rejected)', result['scoreability_reason'])
 
 
 class EffortAndCapabilityTest(unittest.TestCase):
@@ -257,7 +425,8 @@ class EffortAndCapabilityTest(unittest.TestCase):
             record = get_agent(name).capabilities()
             self.assertEqual(record['harness'], name)
             self.assertTrue(record['protocols'] and record['session_logs'] and record['disabled_provider_tools'])
-            self.assertIn('effort', record['parameters'])
+            if name != 'agy':                         # agy's model id carries the effort level
+                self.assertIn('effort', record['parameters'])
         self.assertEqual(get_agent('zcode').capabilities()['own_proxy_variables'], ['ZCODE_HTTP_PROXY', 'ZCODE_NO_PROXY'])
         self.assertEqual(get_agent('gemini').capabilities()['credential_variables'], ['GEMINI_API_KEY'])
         self.assertNotIn('--ephemeral', self.launch('codex', 'openai-responses', 'm', None).argv)
@@ -349,12 +518,76 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(preflight_failure(b'{"abench_preflight_error": {"status": 400, "message": "bad"}}')['error_type'],
                          'provider_rejected')
 
+    def test_dsh_preflight_gives_the_system_prompt_the_role_its_requests_use(self):
+        """The role pi-ai gives DSH's system prompt: developer for a reasoning model on an OpenAI protocol unless compat
+        or pi-ai's host detection says system; no system prompt on the routes that have no such role."""
+        dsh = get_agent('dsh')
+        gateway = 'https://gateway.example.com/v1'
+        cases = ((endpoint('anthropic', 'deepseek-flash', 'https://api.deepseek.com/anthropic'), None),
+                 (endpoint('anthropic', 'claude-sonnet-4-5', 'https://api.anthropic.com'), None),
+                 (endpoint('gemini', 'gemini-4-argon', 'https://generativelanguage.googleapis.com'), None),
+                 (endpoint('openai-chat', 'deepseek-chat', 'https://api.deepseek.com/v1', effort=None), 'system'),
+                 (endpoint('openai-chat', 'deepseek-chat', 'https://api.deepseek.com/v1'), 'system'),
+                 (endpoint('openai-chat', 'GLM-5.3', 'https://api.z.ai/api/paas/v4'), 'system'),
+                 (endpoint('openai-responses', 'gpt-6-astra', 'https://api.openai.com/v1'), 'developer'),
+                 (endpoint('openai-chat', 'm', gateway), 'developer'),
+                 (endpoint('openai-chat', 'm', gateway, effort=None), 'system'),
+                 ({**endpoint('openai-chat', 'm', gateway), 'compat': {'supports_developer_role': False}}, 'system'),
+                 ({**endpoint('openai-chat', 'm', gateway), 'compat': {'supports_developer_role': True}}, 'developer'),
+                 ({**endpoint('openai-responses', 'm', gateway), 'compat': {'supports_developer_role': False}}, 'system'),
+                 (endpoint('openai-chat', 'anthropic/claude-x', 'https://openrouter.ai/api/v1'), 'developer'),
+                 (endpoint('openai-chat', 'qwen/qwen-x', 'https://openrouter.ai/api/v1'), 'system'))
+        for configured, role in cases:
+            with self.subTest(api=configured['api'], base=configured['base_url'], model=configured['model'],
+                              compat=configured.get('compat'), effort=configured['parameters']):
+                self.assertEqual(dsh.preflight(configured).env.get('ABENCH_PREFLIGHT_ROLE'), role)
+        # Every other harness keeps the plain request: the user message alone.
+        for name in ('codex', 'zcode'):
+            agent = get_agent(name)
+            self.assertNotIn('ABENCH_PREFLIGHT_ROLE', agent.preflight(endpoint(agent.protocols[0], 'm', gateway)).env)
+        with self.assertRaisesRegex(ValueError, 'unknown preflight instruction role'):
+            protocol_preflight(endpoint('openai-chat'), 'assistant')
+
+    def test_an_endpoint_refusing_the_developer_role_fails_the_preflight(self):
+        """A gateway that answers 422 "unknown variant `developer`" stops the run in the preflight as a provider error
+        naming the compat switch; with the switch set, the preflight (and DSH) send the system role and pass."""
+        from agents.preflight import preflight_failure
+        dsh = get_agent('dsh')
+        with FakeModelServer(reject_roles=('developer',)) as server:
+            for api, suffix, field in (('openai-chat', '/v1', 'messages'), ('openai-responses', '/v1', 'input')):
+                with self.subTest(api=api):
+                    configured = endpoint(api, 'fake-model', server.url + suffix)
+                    for compat, code in ((None, 3), ({'supports_developer_role': False}, 0)):
+                        launch = dsh.preflight({**configured, **({'compat': compat} if compat else {})})
+                        proc = subprocess.run(launch.argv, capture_output=True, timeout=20,
+                                              env={'PATH': os.environ.get('PATH', ''), 'NO_PROXY': '127.0.0.1',
+                                                   'TEST_KEY': 'k', **launch.env})
+                        self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
+                        body = server.requests[-1]['body']
+                        self.assertEqual([m['role'] for m in body[field]],
+                                         ['developer' if code else 'system', 'user'])
+                        self.assertIn('Reply pong', json.dumps(body))
+                        if code:
+                            failure = preflight_failure(proc.stdout)
+                            self.assertEqual((failure['error_type'], failure['status']), ('provider_rejected', 422))
+                            self.assertIn('unknown variant `developer`', failure['message'])
+                            self.assertIn('supports_developer_role: false', failure['hint'])
+            # The default request (no role) is unchanged, so the role-refusing server answers it.
+            launch = protocol_preflight(endpoint('openai-chat', 'fake-model', server.url + '/v1'))
+            proc = subprocess.run(launch.argv, capture_output=True, timeout=20,
+                                  env={'PATH': os.environ.get('PATH', ''), 'NO_PROXY': '127.0.0.1', 'TEST_KEY': 'k', **launch.env})
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(server.requests[-1]['body'], {'model': 'fake-model', 'max_tokens': 16,
+                                                           'messages': [{'role': 'user', 'content': 'Reply pong'}]})
+        self.assertNotIn('hint', preflight_failure(b'{"abench_preflight_error": {"status": 422, "message": "x"}}'))
+
 
 class SummaryTest(unittest.TestCase):
     """Recorded output of each real CLI completing one shell-tool round against the fake model."""
     def test_recorded_streams(self):
         commands = {'codex': "/bin/sh -lc 'echo abench-tool-probe > abench_tool_probe.txt'"}
-        tools = {'claude': 'Bash', 'codex': 'command_execution', 'gemini': 'run_shell_command', 'dsh': 'bash', 'zcode': 'Bash'}
+        tools = {'claude': 'Bash', 'codex': 'command_execution', 'gemini': 'run_shell_command', 'dsh': 'bash', 'zcode': 'Bash',
+                 'agy': 'run_command'}
         for name in HARNESSES:
             with self.subTest(name=name):
                 summary = get_agent(name).summarize((STREAMS / f'{name}.jsonl').read_bytes())
@@ -368,7 +601,8 @@ class SummaryTest(unittest.TestCase):
         failures = {'codex': b'{"type":"turn.started"}\n{"type":"turn.failed","error":{"message":"quota"}}\n',
                     'gemini': b'{"type":"init","model":"g"}\n{"type":"result","status":"error","error":{"message":"bad key"}}\n',
                     'dsh': b'{"type":"status","phase":"turn_start","turn":1}\n{"type":"status","phase":"turn_end","reason":{"kind":"aborted"}}\n{"type":"final","text":""}\n',
-                    'zcode': b'{"type":"turn.started","payload":{}}\n'}
+                    'zcode': b'{"type":"turn.started","payload":{}}\n',
+                    'agy': b'{"event":"result","result":{"status":"ERROR","error":"agent executor error"}}\n'}
         for name, raw in failures.items():
             with self.subTest(name=name):
                 self.assertTrue(get_agent(name).summarize(raw)['result']['is_error'])

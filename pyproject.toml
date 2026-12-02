@@ -1,0 +1,31 @@
+# Tool configuration only: tools/ is run in place (./abench), not installed as a package.
+[project]
+name = "abench"
+version = "0.0.0"
+description = "Benchmark for research agents: Docker sandbox runner and independent held-out judge"
+requires-python = ">=3.10"
+dependencies = ["numpy", "pyyaml"]
+
+# PEP 735 group; install with `python3 -m pip install --group dev` (pip >= 25.1). It repeats the runtime
+# dependencies because installing a group alone does not install [project] dependencies.
+[dependency-groups]
+dev = [
+    "numpy",
+    "pyyaml",
+    "scipy",
+    "scikit-learn",
+    "pandas==2.2.3",
+    "ruff==0.15.12",
+    "pytest==9.0.2",
+]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120          # affects no selected rule (E501 is off); about 800 existing lines are longer
+extend-exclude = ["cases", "tools/harness_kit", "sandbox", "site", "tests/fixtures"]
+
+[tool.ruff.lint]
+select = ["F", "E9"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

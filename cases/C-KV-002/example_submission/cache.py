@@ -1,10 +1,17 @@
-"""Reference submission: per-token asymmetric quantisation of keys and values (a simplified KIVI, Liu et al. 2024).
+"""Reference submission: asymmetric low-bit quantisation of the key-value cache after KIVI (Liu et al. 2024).
 
-Every cached key and value vector (one head, one token: 128 numbers) is quantised to b bits with its own minimum and
-scale in fp16 (0.25 bits of overhead per element) and stored bit-packed in uint8. Budgets map to bit widths:
-4.5 -> keys 4 / values 4 bits (4.25 stored bits), 2.5 -> 2 / 2 (2.25), 2.0 -> keys 2 / values 1 (1.75).
-Unlike KIVI, keys are quantised per token rather than per channel and there is no full-precision window of recent
-tokens; both would help accuracy at 2 bits but cost bytes at the shorter contexts.
+Keys are quantised per channel: each group of G = 128 consecutive tokens of one head shares, per channel, a minimum
+and a scale in fp16 (0.25 bits of overhead per element). Per-channel groups keep the few large-magnitude key channels
+of Qwen2.5 from setting the range of every other channel, which per-token key quantisation does (it loses retrieval
+completely on public dev even at 4 bits). Values are quantised per token, each 128-number vector with its own minimum
+and scale. Codes are bit-packed in uint8 along the head dimension; the prompt's whole key groups are stored and
+dequantised as one block, so each decoding step costs a few tensor operations per layer. Budgets map to bit widths:
+4.5 -> keys 4 / values 4 bits (about 4.26 stored bits), 2.5 -> 2 / 2 (2.26), 2.0 -> keys 2 / values 1 (1.76).
+The prompt (prefill) is quantised in full, its last partial key group included. As in KIVI, keys of generated tokens
+stay in full precision until G of them have accumulated and are then quantised as one group.
+On public dev (4,096-token prompts) this matches the uncompressed cache at 4.5 bits; at 2.5 and 2.0 bits retrieval
+still fails, also with full-precision sink and recent-token windows, so those budgets need more than uniform
+quantisation.
 Written against the transformers DynamicCache interface (update / get_seq_length); the operator checks it against the
 frozen transformers version at activation.
 """
@@ -14,12 +21,13 @@ import torch
 from transformers import DynamicCache
 
 BITS = {4.5: (4, 4), 2.5: (2, 2), 2.0: (2, 1)}
+G = 128                                          # tokens per key quantisation group
 
 
-def quantize(x: torch.Tensor, bits: int):
-    """x (B, H, T, D) -> packed uint8 (B, H, T, D*bits/8), minimum and scale (B, H, T, 1) in fp16."""
-    lo = x.amin(-1, keepdim=True)
-    hi = x.amax(-1, keepdim=True)
+def quantize(x: torch.Tensor, bits: int, dim: int):
+    """Quantise x (..., T, D) with a minimum and scale taken over `dim`; codes packed along D into uint8."""
+    lo = x.amin(dim, keepdim=True)
+    hi = x.amax(dim, keepdim=True)
     scale = ((hi - lo) / (2 ** bits - 1)).clamp(min=1e-8)
     q = ((x - lo) / scale).round().clamp(0, 2 ** bits - 1).to(torch.uint8)
     per = 8 // bits
@@ -37,23 +45,54 @@ def dequantize(packed, lo, scale, bits: int, dtype):
     return (q.to(torch.float32) * scale.float() + lo.float()).to(dtype)
 
 
+def quantize_keys(k: torch.Tensor, bits: int) -> list:
+    """Keys (B, H, T, D) -> blocks: whole groups of G tokens as one (B, H, n, G, ...) block, then the partial tail."""
+    B, H, T, D = k.shape
+    n = T // G
+    blocks = []
+    if n:
+        blocks.append(quantize(k[..., :n * G, :].reshape(B, H, n, G, D), bits, -2))
+    if T > n * G:
+        blocks.append(quantize(k[..., n * G:, :].unsqueeze(2), bits, -2))
+    return blocks
+
+
+def dequantize_keys(blocks: list, bits: int, dtype) -> list:
+    out = []
+    for packed, lo, scale in blocks:
+        x = dequantize(packed, lo, scale, bits, dtype)              # (B, H, n, g, D)
+        out.append(x.flatten(2, 3))
+    return out
+
+
 class QuantCache(DynamicCache):
     def __init__(self, kbits: int, vbits: int):
         super().__init__()
         self.kbits, self.vbits = kbits, vbits
-        self.store: list = []                     # per layer: [k_parts, v_parts], each a list of (packed, lo, scale)
+        self.keys: list = []                     # per layer: quantised key blocks
+        self.recent: list = []                   # per layer: generated-token keys not yet grouped (full precision)
+        self.values: list = []                   # per layer: quantised value blocks
         self._len = 0
 
     def update(self, key_states, value_states, layer_idx: int, cache_kwargs=None):
-        while len(self.store) <= layer_idx:
-            self.store.append([[], []])
-        ks, vs = self.store[layer_idx]
-        ks.append(quantize(key_states, self.kbits))
-        vs.append(quantize(value_states, self.vbits))
+        while len(self.keys) <= layer_idx:
+            self.keys.append([]), self.recent.append(None), self.values.append([])
+        prefill = key_states.shape[-2] > 1
+        recent = self.recent[layer_idx]
+        pending = key_states if recent is None else torch.cat([recent, key_states], -2)
+        if prefill or pending.shape[-2] >= G:
+            self.keys[layer_idx].extend(quantize_keys(pending, self.kbits))
+            self.recent[layer_idx] = None
+        else:
+            self.recent[layer_idx] = pending
+        self.values[layer_idx].append(quantize(value_states, self.vbits, -1))
         if layer_idx == 0:
             self._len += key_states.shape[-2]
-        k = torch.cat([dequantize(*p, self.kbits, key_states.dtype) for p in ks], -2)
-        v = torch.cat([dequantize(*p, self.vbits, value_states.dtype) for p in vs], -2)
+        parts = dequantize_keys(self.keys[layer_idx], self.kbits, key_states.dtype)
+        if self.recent[layer_idx] is not None:
+            parts.append(self.recent[layer_idx])
+        k = torch.cat(parts, -2)
+        v = torch.cat([dequantize(*p, self.vbits, value_states.dtype) for p in self.values[layer_idx]], -2)
         return k, v
 
     def get_seq_length(self, layer_idx: int = 0) -> int:

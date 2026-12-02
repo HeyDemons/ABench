@@ -2,7 +2,6 @@
 executors, generators, metric arithmetic on synthetic stage outputs, and the self-check data path."""
 from __future__ import annotations
 
-import json
 import sys
 import tempfile
 import unittest

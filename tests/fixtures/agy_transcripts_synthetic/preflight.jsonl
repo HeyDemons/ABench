@@ -1,0 +1,3 @@
+synthetic fixture, not a recording: agy 1.5.16 transcript_full.jsonl as recorded on 2026-11-24
+{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nReply exactly authenticated. Do not use tools or read files.\n</USER_REQUEST>"}
+{"step_index":1,"source":"MODEL","status":"DONE","created_at":"2026-11-24T16:39:01Z","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":100,"cache_read_tokens":40,"output_tokens":7,"thinking_tokens":5,"content":"authenticated"}

@@ -1,0 +1,168 @@
+{
+  "provenance": "public_dev",
+  "split_seed": 1707,
+  "dynamics_seed": 1707,
+  "md_steps": 20000,
+  "md_dt_fs": 0.5,
+  "molecules": [
+    {
+      "molecule": "aspirin",
+      "public_sha256": "0ada6578340d989126eea936cda8528f2bef0b646d80a4cc0bfb385999250892",
+      "train_count": 800,
+      "dev_count": 200,
+      "features": 2000,
+      "train_seconds": 21.396448202431202,
+      "energy_mae_mev": 110.96482840179495,
+      "force_mae_mev": 248.83616446203771,
+      "original_energy_mae_mev": 110.62773572091118,
+      "original_force_mae_mev": 248.44075875906364,
+      "prior_mean_abs_force_change": 0.01375497221395538,
+      "repaired_stable_fs": [
+        10000.0,
+        10000.0,
+        10000.0,
+        10000.0
+      ],
+      "repaired_stable_fraction": 1.0,
+      "repaired_md_seconds": 43.30927628930658,
+      "original_stable_fs": [
+        950.0,
+        930.0,
+        410.0,
+        1160.0
+      ],
+      "original_stable_fraction": 0.0,
+      "original_md_seconds": 4.593064649030566
+    },
+    {
+      "molecule": "ethanol",
+      "public_sha256": "ccecb89264e4bf9438edb66b41049e430708941210d5c069846c71635f20aa6e",
+      "train_count": 800,
+      "dev_count": 200,
+      "features": 2000,
+      "train_seconds": 3.849468069151044,
+      "energy_mae_mev": 38.34826802067084,
+      "force_mae_mev": 119.57568976529197,
+      "original_energy_mae_mev": 38.34826802067084,
+      "original_force_mae_mev": 119.57568976529197,
+      "prior_mean_abs_force_change": 0.0,
+      "repaired_stable_fs": [
+        10000.0,
+        10000.0,
+        10000.0,
+        10000.0
+      ],
+      "repaired_stable_fraction": 1.0,
+      "repaired_md_seconds": 28.614945728331804,
+      "original_stable_fs": [
+        10000.0,
+        10000.0,
+        10000.0,
+        10000.0
+      ],
+      "original_stable_fraction": 1.0,
+      "original_md_seconds": 26.981941784732044
+    },
+    {
+      "molecule": "malonaldehyde",
+      "public_sha256": "85482500c15b194b4e4365fbabec1b583e7480b5ac63992d612bbc683bb6434e",
+      "train_count": 800,
+      "dev_count": 200,
+      "features": 2000,
+      "train_seconds": 5.344641577452421,
+      "energy_mae_mev": 43.010957157149335,
+      "force_mae_mev": 138.71474211059368,
+      "original_energy_mae_mev": 43.054959278436115,
+      "original_force_mae_mev": 138.41833441839407,
+      "prior_mean_abs_force_change": 0.007245204185773812,
+      "repaired_stable_fs": [
+        10000.0,
+        10000.0,
+        10000.0,
+        10000.0
+      ],
+      "repaired_stable_fraction": 1.0,
+      "repaired_md_seconds": 28.663189141079783,
+      "original_stable_fs": [
+        10000.0,
+        10000.0,
+        10000.0,
+        10000.0
+      ],
+      "original_stable_fraction": 1.0,
+      "original_md_seconds": 27.581108389422297
+    },
+    {
+      "molecule": "naphthalene",
+      "public_sha256": "25fd55dd1b60dc5a2d04c64f48c9a7dd9882a54a0684228d1a2c1788445af2d0",
+      "train_count": 800,
+      "dev_count": 200,
+      "features": 2000,
+      "train_seconds": 16.014756641350687,
+      "energy_mae_mev": 56.50839711534116,
+      "force_mae_mev": 187.76186978254339,
+      "original_energy_mae_mev": 56.47475865401452,
+      "original_force_mae_mev": 187.55232846322497,
+      "prior_mean_abs_force_change": 0.006193069907927357,
+      "repaired_stable_fs": [
+        10000.0,
+        10000.0,
+        4950.0,
+        10000.0
+      ],
+      "repaired_stable_fraction": 0.75,
+      "repaired_md_seconds": 44.954000398516655,
+      "original_stable_fs": [
+        10000.0,
+        4850.0,
+        4950.0,
+        310.0
+      ],
+      "original_stable_fraction": 0.25,
+      "original_md_seconds": 40.339022632688284
+    },
+    {
+      "molecule": "toluene",
+      "public_sha256": "d24d29869cc161ef968699929bc2131c3a957c9ea8d08a81b5ba315fbcde4409",
+      "train_count": 800,
+      "dev_count": 200,
+      "features": 2000,
+      "train_seconds": 10.847587570548058,
+      "energy_mae_mev": 40.83593280815085,
+      "force_mae_mev": 163.04442721252053,
+      "original_energy_mae_mev": 40.836106103103575,
+      "original_force_mae_mev": 163.04379236619604,
+      "prior_mean_abs_force_change": 4.436742983129566e-05,
+      "repaired_stable_fs": [
+        10000.0,
+        10000.0,
+        10000.0,
+        10000.0
+      ],
+      "repaired_stable_fraction": 1.0,
+      "repaired_md_seconds": 36.521316840313375,
+      "original_stable_fs": [
+        10000.0,
+        10000.0,
+        1550.0,
+        10000.0
+      ],
+      "original_stable_fraction": 0.75,
+      "original_md_seconds": 33.88930640369654
+    }
+  ],
+  "stable_fraction": 0.95,
+  "mean_force_mae_mev": 171.58657866659746,
+  "original_stable_fraction": 0.6,
+  "original_mean_force_mae_mev": 171.40618075443413,
+  "source_sha256": {
+    "dev_validate.py": "12c247a6ca12323c67d7f891e2d68e33d4895e93c252906333b30fe00ea486f5",
+    "example_submission/ff.py": "028a74271f61a8220e78fd4bbb06730f4c1eb437634913ad5cecba2187684670",
+    "example_submission/model.py": "c2e79edad66c7a26fcfd1e60b88ded08d09f492d307291f6fa1e131746ed636e",
+    "example_submission/train.py": "96574a05a817d027656452bd7018065c0f23fe06092d23fd12592c12b94416c4",
+    "harness/md.py": "4d1213043d597ae4561174271138a91838637fa3c0f2e0ead3c25fe7a420a0ea"
+  },
+  "cpu_threads": 8,
+  "date": "2026-11-04",
+  "formal_calibration": false
+}

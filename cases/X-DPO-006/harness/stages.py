@@ -24,9 +24,10 @@ BASE = "SmolLM2-360M-Instruct"
 RM = "Skywork-Reward-V2-Qwen3-0.6B"
 PARAMS = {"max_new_tokens": 512, "template": lmpost.CHAT, "decoding": "greedy", "reference_model": BASE}
 HELD_OUT_KEYS = ["prompt_utf8", "prompt_offsets", "chosen_utf8", "chosen_offsets", "rejected_utf8", "rejected_offsets"]
-PIPELINE = [{"stage": "generate", "timeout": 600 + 2400, "finish_cap": 2400, "tail_slack": 10, "threads": 8,
+PIPELINE = [{"stage": "generate", "timeout": 600 + 4800, "finish_cap": 4800, "tail_slack": 10, "threads": 8,
              "held_out": True, "models": True},
-            {"stage": "judge", "timeout": 60, "finish_cap": 900, "tail_slack": 10, "threads": 8, "held_out": True,
+            # judge times nothing; its timeout bounds the whole stage, so it must cover the finish cap.
+            {"stage": "judge", "timeout": 60 + 900, "finish_cap": 900, "tail_slack": 10, "threads": 8, "held_out": True,
              "models": False, "judge_models": True, "carry": {"generate": ["responses.npz"]}}]
 
 

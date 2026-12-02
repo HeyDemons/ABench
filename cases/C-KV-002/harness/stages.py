@@ -8,7 +8,7 @@ The evaluator does not train. One stage, "evaluate":
           the cache's stored bits per element = 8 x (bytes of every tensor reachable from the cache object) /
           (tokens x layers x key-value heads x head dimension x 2); then 32 greedy decoding steps with the same cache;
           the answer is scored with ruler_tasks.score. The same prompts are also run with an uncompressed cache
-          (transformers DynamicCache) for reference.                                               (all ≤ 2,700 s)
+          (transformers DynamicCache) for reference.                                               (all ≤ 5,400 s)
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ LENGTHS = (4096, 8192, 16384)
 PARAMS = {"budgets_bits": list(BUDGETS), "model": MODEL, "max_new_tokens": MAX_NEW, "lengths": list(LENGTHS),
           "tasks": list(ruler_tasks.TASKS)}
 HELD_OUT_KEYS = ["tokens", "offsets", "task", "length"]
-PIPELINE = [{"stage": "evaluate", "timeout": 120 + 2700, "finish_cap": 2700, "tail_slack": 10, "threads": 8,
+PIPELINE = [{"stage": "evaluate", "timeout": 120 + 5400, "finish_cap": 5400, "tail_slack": 10, "threads": 8,
              "held_out": True, "models": True}]
 
 

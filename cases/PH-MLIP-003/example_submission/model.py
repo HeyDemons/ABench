@@ -12,7 +12,10 @@ def load(checkpoint_dir: str, device: str = "cpu"):
     models = {}
     for p in sorted(Path(checkpoint_dir).glob("*.npz")):
         with np.load(p, allow_pickle=False) as z:
-            models[p.stem] = Model(z["W"], z["b"], z["w"], float(z["c"]), z["mu"], z["sd"])
+            prior = {k: z[k] for k in ("pair_lower", "pair_upper", "bond_stiffness") if k in z}
+            if prior and len(prior) != 3:
+                raise ValueError(f"incomplete conservative-prior checkpoint: {p}")
+            models[p.stem] = Model(z["W"], z["b"], z["w"], float(z["c"]), z["mu"], z["sd"], **prior)
     return models
 
 

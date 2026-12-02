@@ -88,8 +88,11 @@ open('/abench/workspace/submission/result.txt','w').write('blocked')
     def test_collection_rejects_symlink(self):
         self.start()
         self.assertEqual(self.execute("import os; os.symlink('/etc/passwd','/abench/workspace/submission/stolen')")[0],'succeeded')
-        with self.assertRaises(ValueError):
-            self.environment.collect()
+        # Still refused, never extracted or silently dropped: collected as empty, with the reason, so the run can end.
+        collected=self.environment.collect()
+        self.assertEqual(list(collected['submission'].iterdir()),[])
+        rejected=self.environment.record['submission_rejected']
+        self.assertEqual((rejected['rule'],Path(rejected['member']).name,rejected['member_type']),('member_type','stolen','symlink'))
 
     def test_task_workspace_and_processes_do_not_cross_into_evaluation(self):
         sys.path.insert(0, str(ROOT / 'tools/harness_kit'))

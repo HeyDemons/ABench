@@ -77,12 +77,8 @@
   const GROUP_ORDER = ["method", "frontier", "domain", "pro", "entry"];
   const LEVELS = ["low", "medium", "high"];
   const LEVEL_ZH = { low: "low", medium: "medium", high: "high", pro: "pro" };
-  // ``status`` is the repository artifact state; ``readiness`` is the
-  // evaluation state.  Keep scaffold visible so it never renders as
-  // ``undefined`` or gets mistaken for a finished benchmark.
-  const STATUS_ZH = { built: "built", spec: "spec final", scaffold: "skeleton built", planned: "scheduled" };
-  const READINESS_ZH = { deferred: "deferred", contract_only: "contract only", proxy_ready: "proxy ready", reference_ready: "reference ready", hidden_ready: "hidden set ready" };
-  // verification state of a case, from verify.csv (ref_run: how far its reference submission has been run)
+  // The state of a case is its verify.csv row (c.registry), the only status shown (ref_run: how far its reference
+  // submission has been run; activation: whether its judge is active).
   const REFRUN_ZH = { real_gpu: "run on real data (GPU)", real_cpu: "run on real data (CPU)", synthetic: "run on synthetic data",
                       mock: "parts run (mock)", none: "not run yet" };
   const REFRUN_TAG = { real_gpu: "green", real_cpu: "green", synthetic: "amber", mock: "plain", none: "plain" };
@@ -520,17 +516,8 @@
     $("#ojKinds").innerHTML = `<thead><tr><th>Submission</th><th>What the judge reads</th><th>Cases</th></tr></thead><tbody>${["code_plus_checkpoint", "code_only", "report_only"].map(k =>
       `<tr><td><span class="tag">${KIND_ZH[k]}</span></td><td>${KIND_READS[k]}</td><td class="mono">${cnt(k)}</td></tr>`).join("")}</tbody>`;
     const active = allCases.filter(c => c.oj?.judge && c.oj.judge !== "pending");
-    const waiting = active.filter(c => c.oj?.activation === "awaiting_data").length;
-    $("#ojProv").textContent = `Cases with a judge wired in: ${active.map(c => c.id).join(", ") || "none"} (${waiting} of them awaiting operator-frozen data); the other ${allCases.length - active.length} only get format checks until their judges are frozen. The metrics of "normal submission" below come from the deterministic reference agent of DS-GBM-001 (logistic regression on synthetic micro data) and only validate the pipeline.`;
-
-    // calibration runs (real records, never scorable)
-    const CAL = A.calibration || {};
-    if (CAL.runs && CAL.runs.length) {
-      $("#calDate").textContent = CAL.date || "";
-      $("#calTable").innerHTML = `<thead><tr><th>Case</th><th>Data</th><th>Primary (95% CI)</th><th>Reference training</th></tr></thead><tbody>${CAL.runs.map(r =>
-        `<tr><td class="mono nowrap">${esc(r.case)}</td><td>${esc(r.data)}</td><td class="mono">${esc(r.primary)}</td><td>${esc(r.agent)}</td></tr>`).join("")}</tbody>`;
-      $("#calNote").textContent = CAL.note || "";
-    } else { $("#calTable").closest(".panel").remove(); }
+    const waiting = active.filter(c => (c.registry || {}).activation !== "active").length;
+    $("#ojProv").textContent = `Cases with a judge wired in: ${active.map(c => c.id).join(", ") || "none"} (${waiting} of them not active yet in verify.csv); the other ${allCases.length - active.length} only get format checks until their judges are frozen. The metrics of "normal submission" below come from the deterministic reference agent of DS-GBM-001 (logistic regression on synthetic micro data) and only validate the pipeline.`;
 
     // run-path animation
     const svg = $("#ojPipe");
@@ -1008,17 +995,8 @@
     table();
     $("#stdCount").textContent = `The ${STD.length} standard cases`;
     const e2e = STD.filter(r => r.verified_e2e_synthetic).length;
-    const waiting = STD.filter(r => r.activation === "awaiting_data").length;
-    $("#stdNote").textContent = `${e2e} of ${STD.length} cases run end to end in tests on synthetic data (reference train.py → checkpoint → stage pipeline → metrics); the others need PyTorch, a GPU or a simulator and have not been executed yet. ${waiting} of ${STD.length} wait for the operator to freeze the real data; until then no result is scorable. Click a row for the full task statement.`;
-    const L = A.launch || {};
-    const LS = { preflight: ["Preflight", "packages; the runner's exact claude -p argv with an isolated HOME and the prompt on stdin"],
-                 key: ["Key", "hidden-set key outside the repository, 0600"],
-                 data: ["Data", "download from the pinned source and freeze: public files, encrypted held-out split, hash lock"],
-                 mock: ["Mock agent", "a scripted agent walks the whole Workflow through the real runner, no tokens"],
-                 agent: ["Agent", "claude -p in the sandbox; full trajectory, retrieval log and submission recorded"],
-                 judge: ["Judge", "calibration runs of the agent's and the reference submission (never scorable)"] };
-    $("#stdLaunch").innerHTML = (L.steps || []).map(s => `<li class="ok"><b>${esc(LS[s]?.[0] || s)}</b><span>${esc(LS[s]?.[1] || "")}</span></li>`).join("");
-    $("#stdLaunchNote").innerHTML = `<span class="mono">${esc(L.script || "")}</span>: verified — ${esc(L.verified || "")}. Pending — ${esc(L.pending || "")}.`;
+    const waiting = STD.filter(r => r.activation !== "active").length;
+    $("#stdNote").textContent = `${e2e} of ${STD.length} cases run end to end in tests on synthetic data (reference train.py → checkpoint → stage pipeline → metrics). ${waiting} of ${STD.length} are not active yet in verify.csv: their data is not frozen or their reference run has not passed. Click a row for the full task statement.`;
     document.getElementById("standard").addEventListener("click", e => { const b = e.target.closest("[data-open]"); if (b) Drawer.open(b.dataset.open, b); });
   })();
 
@@ -1110,7 +1088,7 @@
       if (!o.kind) return "";
       const judge = o.judge && o.judge !== "pending";
       return `<div class="dr-sec"><span class="k">OJ configuration</span>
-        <div class="dr-tags"><span class="tag">${esc(KIND_ZH[o.kind])}</span>${o.entry ? `<span class="tag plain mono">${esc(o.entry)}</span>` : ""}${o.checkpoint_dir ? `<span class="tag plain mono">${esc(o.checkpoint_dir)}/</span>` : ""}<span class="tag plain">${o.report_profile === "judgment_report_v2" ? "judgment report" : "design report"}</span><span class="tag ${judge ? "green" : "amber"}">${JUDGE_ZH[o.judge] || o.judge}</span>${o.standard ? `<span class="tag green">standard case</span>` : (o.template ? `<span class="tag green">from template ${esc(o.template)}</span>` : "")}${o.mode ? `<span class="tag ${MODE[o.mode]?.tag || "plain"}">${esc(MODE[o.mode]?.name || o.mode)}</span>` : ""}${(o.required_files || []).map(f => `<span class="tag plain mono">${esc(f)}</span>`).join("")}${o.activation === "awaiting_data" ? `<span class="tag amber">awaiting frozen data</span>` : ""}${o.handcrafted ? `<span class="tag plain">handcrafted</span>` : ""}</div>
+        <div class="dr-tags"><span class="tag">${esc(KIND_ZH[o.kind])}</span>${o.entry ? `<span class="tag plain mono">${esc(o.entry)}</span>` : ""}${o.checkpoint_dir ? `<span class="tag plain mono">${esc(o.checkpoint_dir)}/</span>` : ""}<span class="tag plain">${o.report_profile === "judgment_report_v2" ? "judgment report" : "design report"}</span><span class="tag ${judge ? "green" : "amber"}">${JUDGE_ZH[o.judge] || o.judge}</span>${o.standard ? `<span class="tag green">standard case</span>` : (o.template ? `<span class="tag green">from template ${esc(o.template)}</span>` : "")}${o.mode ? `<span class="tag ${MODE[o.mode]?.tag || "plain"}">${esc(MODE[o.mode]?.name || o.mode)}</span>` : ""}${(o.required_files || []).map(f => `<span class="tag plain mono">${esc(f)}</span>`).join("")}${o.handcrafted ? `<span class="tag plain">handcrafted</span>` : ""}</div>
         <p>${esc((o.mode && MODE[o.mode] ? MODE[o.mode].does : (KIND_READS[o.kind] || "")).replace(/\.$/, ""))}${judge ? `; metrics ${esc(o.judge_metrics.join(", "))}${o.hidden_rows ? `, hidden set ${o.hidden_rows} rows (encrypted)` : ""}` : "; format checks only until the judge is frozen"}.</p></div>
         <div class="dr-sec"><span class="k">Agent view (read-only)</span><ul class="tree small">${(o.view || []).map(f => `<li class="f"><span class="mono">${esc(f)}</span></li>`).join("")}</ul>
         ${o.task_md ? `<details class="taskmd"><summary>Show the task.md the agent receives</summary><pre>${esc(o.task_md)}</pre></details>` : ""}</div>`;

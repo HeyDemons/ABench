@@ -121,9 +121,10 @@ oj:
     baseline: harness/baselines/hgb
 
 environment:
-  profile: cpu-sci
-  version: 1.0.0
+  profile: abench
+  version: 1.1.0
 resources:
+  pids: 1024
   budget_tier: budget
   hardware:
     reference: 8 CPU cores

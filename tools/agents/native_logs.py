@@ -34,7 +34,8 @@ def decompressed(path: Path) -> bytes:
     return subprocess.run(['zstd', '-dc'], input=data, capture_output=True, check=True).stdout
 
 
-def collect_native_logs(source: Path | None, destination: Path, secrets=()) -> dict:
+def collect_native_logs(source: Path | None, destination: Path, secrets=(), private=()) -> dict:
+    """private: HOME-relative credential files or directories (Agent.private_files), withheld by name, unread."""
     record = {'files': [], 'withheld': [], 'bytes': 0}
     if not source or not Path(source).is_dir():
         return record
@@ -43,6 +44,9 @@ def collect_native_logs(source: Path | None, destination: Path, secrets=()) -> d
         if path.is_symlink() or not path.is_file():
             continue
         relative = path.relative_to(source).as_posix()
+        if any(relative == p or relative.startswith(p.rstrip('/') + '/') for p in private):
+            record['withheld'].append({'path': relative, 'reason': 'credential file of the harness'})
+            continue
         data = path.read_bytes()
         try:
             plain = decompressed(path)        # a compressed session log hides the credential from a byte search

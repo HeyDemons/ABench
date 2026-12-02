@@ -5,7 +5,9 @@ A run starts the case's profile image (the task environment) and the selected ad
 /opt/abench/harness, writes its configuration and starts the CLI there; nobody builds an image per harness. A bundle
 is built in a throwaway Node container with network access (the agent container never has it): npm CLIs install
 by exact version, source-built CLIs (ZCode) build from their tagged commit. Entry points become small wrapper scripts
-and the tree holds regular files only, so it can be a content-addressed cache volume like the case data.
+and the tree holds regular files only, so it can be a content-addressed cache volume like the case data. A CLI
+published only as a prebuilt binary (agy) is downloaded instead, in the pinned Python image of the egress sidecar:
+its archive and member are checked against their pinned SHA-256 and the bundle holds that one executable, no Node.js.
 
   ./abench images build --agent dsh            # build (or reuse) the dsh bundle in ~/.abench/harness/
   ./abench images lock --local --agent dsh     # record its content digest for scoring on this host
@@ -41,9 +43,56 @@ def definition(name: str) -> dict:
     return harnesses[name]
 
 
+# Run by the builder's python3 with: URL ARCHIVE_SHA256 MEMBER MEMBER_SHA256 TARGET. urllib honours HTTPS_PROXY, which
+# build() sets from ABENCH_BUILD_PROXY as for the npm builds.
+FETCH = '''import hashlib, os, sys, tarfile, tempfile, urllib.request
+url, digest, member, member_digest, target = sys.argv[1:6]
+def copy(source, out):
+    h = hashlib.sha256()
+    for chunk in iter(lambda: source.read(1 << 20), b''):
+        h.update(chunk)
+        out.write(chunk)
+    return h.hexdigest()
+with tempfile.TemporaryFile() as archive:
+    with urllib.request.urlopen(url, timeout=600) as response:
+        actual = copy(response, archive)
+    if actual != digest:
+        sys.exit(f'archive sha256 {actual} is not the pinned {digest}')
+    archive.seek(0)
+    with tarfile.open(fileobj=archive) as tf:
+        info = tf.getmember(member)
+        if not info.isreg():
+            sys.exit(f'archive member {member} is not a regular file')
+        with tf.extractfile(info) as source, open(target, 'wb') as out:
+            actual = copy(source, out)
+if actual != member_digest:
+    os.unlink(target)
+    sys.exit(f'archive member {member} sha256 {actual} is not the pinned {member_digest}')
+print(f'verified {url} and its member {member}')'''
+
+
+def builder_image(name: str) -> str:
+    """Node.js for npm and source builds; for a downloaded binary the egress sidecar's pinned Python image, which every
+    host already has (the standard library fetches, verifies and unpacks it; the slim image has no curl)."""
+    from images import manifest
+    if definition(name).get('download'):
+        return manifest()['images']['egress']['source']
+    return f"node:{manifest()['node']}-bookworm"
+
+
 def script(name: str) -> str:
     """Shell script run in the builder container; writes the bundle as a tar stream to stdout."""
     spec = definition(name)
+    download = spec.get('download')
+    if download:
+        import shlex
+        fetch = ' '.join(shlex.quote(str(v)) for v in (download['url'], download['sha256'], download['member'],
+                                                        download['member_sha256']))
+        return '\n'.join(['set -eu', f'P={MOUNT}', 'mkdir -p "$P/bin"', 'chmod 755 "$P" "$P/bin"',
+                          f"python3 - {fetch} \"$P/bin/{name}\" >&2 <<'PY'", FETCH, 'PY',
+                          f'chmod 755 "$P/bin/{name}"',
+                          'cd "$P" && tar -ch --hard-dereference --sort=name --mtime=@0 --owner=0 --group=0 '
+                          '--numeric-owner .']) + '\n'
     lines = ['set -eu', f'P={MOUNT}', 'mkdir -p "$P/bin" "$P/lib"', 'cp /usr/local/bin/node "$P/bin/node"']
     source = spec.get('source')
     if source:
@@ -115,10 +164,12 @@ def build(name: str, docker=None, platform: str | None = None) -> dict:
     import fcntl
     import tempfile
     import uuid
-    from images import manifest
     from runtime.transport import Docker, safe_extract
     docker = docker or Docker()
     platform = platform or docker.info()['platform']
+    published = (definition(name).get('download') or {}).get('platform')
+    if published and platform != published:
+        raise ValueError(f'the {name} CLI is published as a {published} binary only; this host is {platform}')
     target = directory(name, platform)
     home().mkdir(parents=True, exist_ok=True)
     with open(home() / f'{target.name}.lock', 'a') as held:
@@ -138,7 +189,7 @@ def build(name: str, docker=None, platform: str | None = None) -> dict:
             value = proxy if proxy and var != 'NO_PROXY' else os.environ.get(var)
             if value:
                 args += ['-e', f'{var}={value}', '-e', f'{var.lower()}={value}']
-        image = f"node:{manifest()['node']}-bookworm"
+        image = builder_image(name)
         args += [image, 'sh', '-c', script(name)]
         staging = Path(tempfile.mkdtemp(prefix=target.name + '.', suffix='.partial', dir=home()))
         started = time.monotonic()

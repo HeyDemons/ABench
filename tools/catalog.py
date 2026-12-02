@@ -17,6 +17,12 @@ SNAPSHOT_FIELDS = ('id', 'category', 'difficulty', 'resource_tier', 'area', 'sub
                    'environment')
 # Copies of tools/harness_kit in every case; the judge's tools tree hash covers them.
 KIT_FILES = ('abench_stage.py', 'selfcheck.py', 'abench_metrics.py')
+# The data keys a frozen data lock (cases/<ID>/case/data_lock.yaml, git-ignored) provides to the contract, exactly as
+# tools/build_standard_cases.py merged them into oj.yaml until 2026-11-25; a handcrafted contract (IC-SPD-001) took
+# only four of them.
+LOCK_DATA_KEYS = ('public_dir', 'public', 'hidden', 'models_dir', 'models', 'judge_models_dir', 'judge_models',
+                  'sources_sha256')
+HANDCRAFTED_LOCK_DATA_KEYS = ('public_dir', 'public', 'hidden', 'sources_sha256')
 
 
 def spec_path(case: str, root: Path = ROOT) -> Path:
@@ -29,6 +35,50 @@ def spec_path(case: str, root: Path = ROOT) -> Path:
 
 def spec_hash(case: str, root: Path = ROOT) -> str:
     return hashlib.sha256(spec_path(case, root).read_bytes()).hexdigest()
+
+
+def data_lock_path(case: str, root: Path = ROOT) -> Path:
+    """Where a case's frozen data and activation live: written by tools/prepare/run.py (freeze), the batch activation
+    and `abench data import`, never tracked."""
+    return Path(root) / 'cases' / case / 'case' / 'data_lock.yaml'
+
+
+def overlay_lock(oj: dict, lock: dict | None) -> dict:
+    """The contract with a frozen data lock overlaid: the lock's data keys replace the contract's (LOCK_DATA_KEYS, or
+    HANDCRAFTED_LOCK_DATA_KEYS for a handcrafted contract), data.synthetic follows the lock, and judge.activation
+    becomes active only for an active lock of real data. This is the merge the generator applied to oj.yaml until
+    2026-11-25. Applying it again changes nothing, so an oj.yaml that still carries merged values (a checkout prepared
+    before then) gives the same contract, and run locks recorded before then keep their oj_sha256. lock None: no lock
+    file; an empty lock file is {} and still sets data.synthetic, as the merge did. oj is not modified."""
+    if lock is None:
+        return oj
+    if not isinstance(lock, dict):
+        raise ValueError(f'data lock of {oj.get("case_id")} is not a mapping')
+    oj = dict(oj)
+    data = dict(oj.get('data') or {})
+    handcrafted = bool(oj.get('handcrafted'))
+    for key in HANDCRAFTED_LOCK_DATA_KEYS if handcrafted else LOCK_DATA_KEYS:
+        if key in lock:
+            data[key] = lock[key]
+    if not handcrafted:
+        data['synthetic'] = bool(lock.get('synthetic'))
+    elif lock.get('synthetic'):
+        data['synthetic'] = True
+    else:
+        data.pop('synthetic', None)
+    oj['data'] = data
+    if lock.get('activation') == 'active' and not lock.get('synthetic'):
+        oj['judge'] = dict(oj.get('judge') or {}, activation='active')
+    return oj
+
+
+def effective_oj(case: str, root: Path = ROOT) -> dict:
+    """The effective OJ contract of a case: the tracked case/oj.yaml, a pure function of its spec, with the case's
+    frozen data lock overlaid (overlay_lock). Everything that runs, judges, prepares or checks a case reads this."""
+    oj = yaml.safe_load((Path(root) / 'cases' / case / 'case' / 'oj.yaml').read_text(encoding='utf-8'))
+    path = data_lock_path(case, root)
+    lock = (yaml.safe_load(path.read_text(encoding='utf-8')) or {}) if path.is_file() else None
+    return overlay_lock(oj, lock)
 
 
 def judge_hash(case: str, root: Path = ROOT) -> str:
@@ -94,7 +144,7 @@ def load_catalog(root: Path = ROOT, *, only: set[str] | None = None) -> list[dic
             cid = case['id']
             if only is not None and cid not in only:
                 continue
-            oj = yaml.safe_load((root / 'cases' / cid / 'case/oj.yaml').read_text())
+            oj = effective_oj(cid, root)
             area, subarea = areas[cid]
             rows.append(dict(case, track=track['id'], track_name=track['name'], group=track.get('group'),
                              category=track_category[track['id']],
@@ -153,7 +203,9 @@ def suite_cases(name: str = 'all', root: Path = ROOT, rows: list[dict] | None = 
     """Catalog rows of a suite version, each checked against its frozen identity (spec, judge code, environment).
 
     only restricts both the result and the check to those cases, so a change to one case does not block running
-    the others; a suite version is never edited, a changed case needs a new version (`abench suites freeze`)."""
+    the others; a suite version is never edited, a changed case needs a new version (`abench suites freeze`).
+    In development mode (ABENCH_STRICT unset) a changed member is returned with row['suite_drift'] and a warning."""
+    from strictness import enforce
     frozen_cases, key = suite_definition(name, root)
     if only is not None:
         missing = set(only) - {f['id'] for f in frozen_cases}
@@ -164,10 +216,14 @@ def suite_cases(name: str = 'all', root: Path = ROOT, rows: list[dict] | None = 
     selected = []
     for frozen in frozen_cases:
         row = by.get(frozen['id'])
-        if (row is None or row['spec_sha256'] != frozen['spec_sha256'] or row['environment'] != frozen['environment']
-                or frozen.get('judge_sha256', row['judge_sha256']) != row['judge_sha256']):
+        if row is None:
             raise ValueError(f'{key}: {frozen["id"]} differs from the frozen suite; '
                              f'freeze a new suite version with `abench suites freeze`')
+        drift = [k for k in ('environment', 'judge_sha256', 'spec_sha256') if frozen.get(k, row[k]) != row[k]]
+        if drift:
+            enforce(f'{key}: {frozen["id"]} differs from the frozen suite ({", ".join(drift)}); '
+                    f'freeze a new suite version with `abench suites freeze`')
+            row = dict(row, suite_drift=drift)
         selected.append(row)
     return selected, key
 
@@ -184,39 +240,74 @@ def harness_hash(case: str, root: Path = ROOT) -> str:
 
 
 def case_lock(case: str, root: Path = ROOT) -> dict:
-    """What a run is judged with: the case spec and its own judge code (the suite identity), the effective oj.yaml
-    as the evaluator reads it (judge, seeds, submission rules, resources, frozen data hashes), the whole harness
+    """What a run is judged with: the case spec and its own judge code (the suite identity), the effective contract
+    as the evaluator reads it (effective_oj: judge, seeds, submission rules, resources, frozen data hashes), the whole harness
     directory and the published judge image of the case's environment. Recorded in run_lock.json when a run starts
     and compared item by item before the run is judged."""
+    return _case_lock(case, effective_oj(case, root), spec_hash(case, root), root)
+
+
+def _case_lock(case: str, oj: dict, spec_digest: str, root: Path) -> dict:
     from images import image_key, local_lock_entries, lock_entries
-    oj = yaml.safe_load((Path(root) / 'cases' / case / 'case' / 'oj.yaml').read_text(encoding='utf-8'))
     effective = json.dumps(oj, sort_keys=True, separators=(',', ':'), default=str)
     environment = oj.get('environment') or {}
     key = f"{image_key(environment.get('profile'))}@{environment.get('version')}"
     # A host-local image ID lock takes part like a published one, so re-locking a rebuilt image never scores older runs.
     image = lock_entries().get(key) or local_lock_entries().get(key)
-    return {'spec_sha256': spec_hash(case, root), 'judge_sha256': judge_hash(case, root),
+    return {'spec_sha256': spec_digest, 'judge_sha256': judge_hash(case, root),
             'environment': oj.get('environment'), 'oj_sha256': hashlib.sha256(effective.encode()).hexdigest(),
             'harness_sha256': harness_hash(case, root), 'judge_image_lock': image}
 
 
-def check_run_lock(record: dict, root: Path = ROOT) -> None:
-    """Refuse to judge a run with anything but what it ran against: its suite version must still hold the case
-    unchanged, and the case lock recorded at the start (records from before it existed have only the suite) must
-    equal the case now. A changed oj.yaml, metrics.py, stages.py, kit copy, spec, data lock or judge image lock
-    therefore never scores an older run."""
+def check_run_lock(record: dict, root: Path = ROOT, *, drift: list | None = None) -> dict:
+    """Return the run's verified OJ contract: the current effective contract (effective_oj), judged in the case's
+    current image.
+
+    Source, judge and environment must match its frozen suite; effective OJ, harness and image locks must still
+    match the record made when the run started. In development mode (ABENCH_STRICT unset) a mismatch does not
+    raise: it is warned about and appended to drift, and the run is judged with the current oj.yaml. A run from
+    before the unified task image is judged that way, its environment change recorded.
+    """
+    from strictness import enforce, strict
+    notes = []
     config = record.get('run_config') or {}
     case = record.get('case_id') or config.get('case')
-    if not config.get('suite'):
-        raise ValueError('agent record names no suite version, so the case it ran against is unknown')
-    suite_cases(config['suite'], root, only={case})
+    try:
+        if not config.get('suite'):
+            raise ValueError('agent record names no suite version, so the case it ran against is unknown')
+        frozen_cases, key = suite_definition(config['suite'], root)
+        frozen = next((item for item in frozen_cases if item['id'] == case), None)
+        if frozen is None:
+            raise ValueError(f'{key} does not contain: {case}')
+        oj = effective_oj(case, root)
+        differences = []
+        if spec_hash(case, root) != frozen['spec_sha256']:
+            differences.append('case spec differs')
+        if oj.get('environment') != frozen['environment']:
+            old, new = frozen['environment'] or {}, oj.get('environment') or {}
+            differences.append(f"environment {old.get('profile')}@{old.get('version')} is now "
+                               f"{new.get('profile')}@{new.get('version')}")
+        if frozen.get('judge_sha256', judge_hash(case, root)) != judge_hash(case, root):
+            differences.append('judge code differs from the frozen suite')
+        if differences:
+            raise ValueError(f'{key}: {case} differs from the frozen suite; ' + '; '.join(differences)
+                             + ('; judge it without ABENCH_STRICT=1 to use the current oj.yaml and record the drift'
+                                if strict() else ''))
+        spec_digest = frozen['spec_sha256']
+    except ValueError as exc:
+        notes.append(enforce(str(exc)))
+        oj = effective_oj(case, root)
+        spec_digest = spec_hash(case, root)
     recorded = (config.get('run_lock') or {}).get('case')
     if recorded is not None:
-        now = case_lock(case, root)
+        now = _case_lock(case, oj, spec_digest, root)
         changed = sorted(k for k in set(recorded) | set(now) if recorded.get(k) != now.get(k))
         if changed:
-            raise ValueError(f'{case} changed since the run started ({", ".join(changed)}); '
-                             'judge it with the checkout it ran against')
+            notes.append(enforce(f'{case} changed since the run started ({", ".join(changed)}); '
+                                 'judge it with the checkout it ran against'))
+    if drift is not None:
+        drift.extend(notes)
+    return oj
 
 
 def freeze_suite(name: str, root: Path = ROOT, *, cases: list[str] | None = None, default: bool = False) -> dict:
@@ -286,7 +377,7 @@ def catalog_errors(rows: list[dict], root: Path = ROOT, *, check_site: bool = Tr
                     errors.append(f'{cid}: {key} exceeds container policy')
             except (KeyError, ValueError, TypeError):
                 errors.append(f'{cid}: invalid container resource {key}')
-        if r.get('leaderboard') != ('none' if cid in ('TC-FT-001', 'DS-PIPE-002') else 'all'):
+        if r.get('leaderboard') != 'all':                 # every case is ranked (user, 2026-11-04)
             errors.append(f'{cid}: incorrect leaderboard membership')
         for key in ('budget', 'type', 'area', 'subarea'):
             if row['registry'].get(key) != row.get(key):

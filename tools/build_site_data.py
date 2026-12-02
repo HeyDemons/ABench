@@ -2,6 +2,8 @@
 
 All data comes from real files in the repository:
   index.yaml                                 all tracks and cases
+  verify.csv                                 each case's state (activation, reference run), the only status shown
+  cases/*/case/oj.yaml, agent/task.md        the tracked contract and task statement, never a host's data lock
   cases/B-OPT-001/outputs/*/score_report.json scoring results of the three submissions (training losses and judge outputs are simulated)
   cases/B-OPT-001/outputs/mock/runs_*.json    "budget–final loss" curves of the reference methods (simulated)
   cases/B-OPT-001/case/paper_snapshot/*.jsonl paper snapshot and external resolution cache
@@ -39,7 +41,9 @@ REPORT_COPIES = {  # report copies for previews inside the site (files outside t
 
 
 def oj_summary(cid: str) -> dict:
-    """Summary of the agent view and OJ configuration. Reads only oj.yaml and task.md, never the content of judge-side files."""
+    """Summary of the agent view and OJ configuration. Reads only oj.yaml and task.md, never the content of judge-side files.
+    The tracked oj.yaml, not the effective contract with a host's data lock overlaid, so the site data is the same on
+    every host; whether a case is active comes from verify.csv (registry)."""
     case = ROOT / "cases" / cid / "case"
     oj_path = case / "oj.yaml"
     if not oj_path.is_file():
@@ -50,7 +54,12 @@ def oj_summary(cid: str) -> dict:
     prof = sub.get("report_profile") or "design_report_v2"
     view = ["task.md"] + [f"interface/{Path(r).relative_to('harness').as_posix() if Path(r).parts[:1] == ('harness',) else Path(r).name}" for r in vis.get("interface") or []]
     view += ["templates/report_template.html", "templates/references_template.yaml"]
-    view += [f"data/{Path(d['path']).name}" for d in data.get("public") or [] if d.get("path")]
+    def public_name(path):   # as agents/workspace.py:public_view_name: the path below public_dir, else the basename
+        try:
+            return Path(path).relative_to(data["public_dir"]).as_posix() if data.get("public_dir") else Path(path).name
+        except ValueError:
+            return Path(path).name
+    view += [f"data/{public_name(d['path'])}" for d in data.get("public") or [] if d.get("path")]
     task = case / "agent" / "task.md"
     return {
         "kind": sub.get("kind"), "entry": sub.get("entry"), "checkpoint_dir": sub.get("checkpoint_dir"),
@@ -58,7 +67,7 @@ def oj_summary(cid: str) -> dict:
         "judge": judge.get("kind", "pending"),
         "judge_metrics": ([judge["metrics"]] if isinstance(judge.get("metrics"), str) else list(judge.get("metrics") or [])),
         "judge_planned": judge.get("planned"), "handcrafted": bool(oj.get("handcrafted")),
-        "standard": bool(oj.get("standard")), "activation": judge.get("activation"),
+        "standard": bool(oj.get("standard")),
         "task_statement": oj.get("task_statement"), "mode": oj.get("mode"), "template": oj.get("template"),
         "required_files": sub.get("required_files") or [], "agent_budget": oj.get("agent_budget") or {},
         "checkpoint_max_bytes": sub.get("checkpoint_max_bytes"),
@@ -91,8 +100,9 @@ def _e2e_cases() -> set:
     return set(consts.get("NUMPY_CASES") or {})
 
 
-def standard_cases(index: dict) -> list:
-    """One row per standard case: what is submitted, what the evaluator does, metrics, gates and verification state."""
+def standard_cases(index: dict, reg: dict) -> list:
+    """One row per standard case: what is submitted, what the evaluator does, metrics, gates and verification state
+    (activation from verify.csv)."""
     track_of = {c["id"]: t for t in index.get("tracks", []) for c in t.get("cases", []) or []}
     e2e = _e2e_cases()
     rows = []
@@ -123,7 +133,7 @@ def standard_cases(index: dict) -> list:
                 if cid == "IC-SPD-001" else None),          # IC-SPD-001 has its own timing judge, gates from its task.md
             "baseline": s.get("baseline"),
             "data_source": src.get("name"), "license": src.get("license"),
-            "activation": judge.get("activation"),
+            "activation": reg.get(cid, {}).get("activation"),
             "verified_e2e_synthetic": cid in e2e,
             "reference_verification": s.get("reference_verification"),
         })
@@ -178,18 +188,10 @@ def main():
     catalog = load_catalog(ROOT)
     catalog_by = {row["id"]: row for row in catalog}
 
-    # Keep the browser view honest about scaffold readiness.  The index status
-    # describes the repository artifact (all current entries are ``scaffold``),
-    # while the card readiness describes how close a case is to real scoring.
-    # Derive this once here so the static site cannot silently drop or invent a
-    # status label when a new case is added.
+    # A case's state is its verify.csv row (registry), the registry of record; nothing else is shown as status.
     for track in index.get("tracks", []):
         for item in track.get("cases", []) or []:
             cid = item.get("id")
-            card_path = ROOT / "cases" / str(cid) / "case" / "anchor_card.yaml"
-            card = yaml.safe_load(card_path.read_text(encoding="utf-8")) if card_path.is_file() else {}
-            item["readiness"] = (card or {}).get("readiness", "contract_only")
-            item["anchor_status"] = (card or {}).get("status")
             item["oj"] = oj_summary(str(cid))
             item["registry"] = reg.get(str(cid), {})
             item["catalog"] = snapshot(catalog_by[str(cid)])
@@ -278,29 +280,8 @@ def main():
         "catalog_filters": {key: sorted({str(row[key]) for row in catalog})
                             for key in ("difficulty", "resource_tier", "area", "group", "type", "subset")},
         "catalog_distribution": distribution(catalog),
-        "standard": standard_cases(index),
+        "standard": standard_cases(index, reg),
         "areas": yaml.safe_load((ROOT / "spec" / "areas.yaml").read_text(encoding="utf-8"))["areas"],
-        "launch": {"case": "TC-FT-001", "script": "./abench doctor; ./abench images pull; python3 tools/prepare/run.py --case TC-FT-001 --raw-dir RAW --key-file ~/.abench/hidden.key; ./abench calibrate TC-FT-001; ./abench run --case TC-FT-001 --agent mock",
-                   "steps": ["preflight", "key", "data", "mock", "agent", "judge"],
-                   "verified": "all six steps run in a cloud container with synthetic data and a stub claude CLI (2026-10-20); "
-                               "the runner and judge path calibrated end to end on 2026-10-23 (see Calibration runs)",
-                   "pending": "the real Yelp Review Full data (Hugging Face) and a run with the real claude CLI"},
-        "calibration": {
-            "date": "2026-10-23",
-            "runs": [
-                {"case": "TC-FT-001", "data": "synthetic (Yelp not reachable here)", "primary": "accuracy 1.000 [1.000, 1.000]",
-                 "agent": "train.py 2 s"},
-                {"case": "DS-PIPE-002", "data": "synthetic (OpenML not reachable here)",
-                 "primary": "mean accuracy 0.904 [0.896, 0.911]", "agent": "train.py 6 s"},
-                {"case": "FN-LTSF-005", "data": "real ETT + electricity",
-                 "primary": "MSE ratio 0.999 [0.993, 1.007]", "agent": "train.py --final 4.7 min"},
-            ],
-            "note": ("OJ calibration (./abench calibrate CASE, on the data frozen in the checkout): the oracle adapter trains the reference submission with "
-                     "its own train.py in a container and tools/oj_eval.py judges the held-out split in fresh stage containers. "
-                     "The historical numbers above predate the Docker migration. The record gives the base score "
-                     "of the case and its interval. Calibration runs are never scorable (synthetic data, or a case awaiting "
-                     "its data freeze)."),
-        },
         "reports": copy_reports(),
         "case": {
             "id": "B-OPT-001",

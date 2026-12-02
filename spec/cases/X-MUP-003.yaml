@@ -37,14 +37,14 @@ metrics: |
   | Optimum shift at width 512 | log₂ of the multiple with the lowest width-512 loss (0 = perfect transfer) | reported |
   | Held-out loss at width 512 | With the selected rate | reported |
   | Width-128 sweep | Tuning-set loss of the 7 rates, the selected rate, and how many rates lie within 0.02 of the best | reported |
-  | Protocol time | Seconds of the whole timed protocol (13 training runs, parent clock) | Threshold: ≤ 3,600 s |
+  | Protocol time | Seconds of the whole timed protocol (13 training runs, parent clock) | Threshold: ≤ 7,200 s |
 
   **Fixed protocol** (`interface/stages.py`, `interface/lm_train.py`, `interface/mup_lm.py`): 8 layers, head dimension 64, MLP width 2.75 × width, tied embeddings; each run 1,500 steps of 32 × 1,024 tokens, AdamW (β = 0.9, 0.95; weight decay 0.1 × your `wd_scale` on matrices), per-tensor rate η × `lr_scale`, 150 warm-up steps then cosine decay to 0.1, clipping at 1.0, bf16 autocast with fp32 weights. A diverged run counts as ln(50,304) = 10.83.
 
   **Decision**
 
   - A submission is valid only if the time threshold holds in every seed; valid submissions are ranked by held-out loss at width 1,024. Differences smaller than the spread over the two seeds are treated as ties.
-  - If a seed's protocol crashes or exceeds the time limit (killed at 4,200 s), the submission is invalid.
+  - If a seed's protocol crashes or exceeds the time limit (killed at 7,800 s), the submission is invalid.
   - The final ABench score is driven mainly by the primary metric relative to the baseline, and also considers how different the parametrisation is from existing ones and the quality of the sources cited in the design report; the exact weights are not published.
 hardware:
   kind: gpu
@@ -130,9 +130,10 @@ oj:
     baseline: harness/baselines/sp
 
 environment:
-  profile: gpu-torch
-  version: 1.0.0
+  profile: abench
+  version: 1.1.0
 resources:
+  pids: 2048
   budget_tier: budget
   hardware:
     reference: RTX 4090 24GB

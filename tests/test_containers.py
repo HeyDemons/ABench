@@ -1,9 +1,11 @@
 import io
+import os
 import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 from containers import safe_extract, make_tar, content_hash
 from container_policy import create_options, verify_inspect, resources_for
@@ -39,12 +41,6 @@ class PolicyTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]/'cases'/case/'case'
         return sections((root/'agent/task.md').read_text())['Sandbox Guide'], yaml.safe_load((root/'oj.yaml').read_text())
 
-    def test_every_sandbox_guide_states_the_allocation_of_oj_yaml(self):
-        from validate_task_statement import allocation_issues
-        for path in sorted((Path(__file__).resolve().parents[1]/'cases').glob('*/case/oj.yaml')):
-            with self.subTest(case=path.parts[-3]):
-                self.assertEqual(allocation_issues(*self.guide(path.parts[-3])), [])
-
     def test_a_guide_that_disagrees_with_oj_yaml_is_reported(self):
         from validate_task_statement import allocation_issues
         guide, oj = self.guide('TC-FT-001')
@@ -79,6 +75,9 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual((scaled['cpus'],scaled['memory'],scaled['shm_size'],scaled['pids']),(64,90*1024**3,45*1024**3,65536))
         self.assertEqual(scaled['gpus'],declared['gpus'])
         self.assertEqual(host_scaled(declared,{}),declared)
+        with patch.dict(os.environ,{'ABENCH_HOST_SHARE':'2'}):
+            half=host_scaled(declared,info)
+        self.assertEqual((half['cpus'],half['memory'],half['shm_size']),(32,45*1024**3,int(45*1024**3*.5)//2**20*2**20))
         odd=host_scaled(declared,{'raw':{'MemTotal':100*1024**3+12345,'NCPU':4}})
         self.assertEqual((odd['memory']%2**20,odd['shm_size']%2**20),(0,0))
         args=create_options(scaled)

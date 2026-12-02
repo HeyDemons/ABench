@@ -31,7 +31,7 @@ PARAMS = {"steps": 3000, "batch": 32, "seq": 1024, "warmup": 150, "final_lr_frac
 TRAIN_TIMEOUT = 1500.0
 HELD_OUT_KEYS = ["tokens", "stream_seed"]
 PIPELINE = [
-    {"stage": "screen", "timeout": 120, "finish_cap": 300, "tail_slack": 10, "threads": 8, "held_out": True,
+    {"stage": "screen", "timeout": 120 + 300, "finish_cap": 300, "tail_slack": 10, "threads": 8, "held_out": True,
      "models": False},
     {"stage": "train", "timeout": TRAIN_TIMEOUT + 120, "finish_cap": 60, "tail_slack": 10, "threads": 8,
      "held_out": False, "models": False},

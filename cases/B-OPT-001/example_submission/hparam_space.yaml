@@ -7,5 +7,6 @@ tunable:                      # at most 4
 fixed:
   mu: 0.95
   b2: 0.95
-lr_note: "lr is the peak learning rate of the orthogonalized branch; the AdamW learning rate of 1D parameters is tied as lr × 0.15 (shared training-framework rule)"
+  ns_steps: 1
+lr_note: "lr is the peak learning rate of all 2D RankGate updates, including the embedding; 1D AdamW uses lr × 0.15 from the original framework"
 owns_schedule: false

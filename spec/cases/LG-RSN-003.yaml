@@ -133,9 +133,10 @@ oj:
     code_audit: "the operator checks that predict() does not branch on task names and keeps no state between calls"
 
 environment:
-  profile: gpu-torch-hf
-  version: 1.0.0
+  profile: abench
+  version: 1.1.0
 resources:
+  pids: 2048
   budget_tier: budget
   hardware:
     reference: RTX 4090 24GB

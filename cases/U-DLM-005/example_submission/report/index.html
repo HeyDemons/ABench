@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta http-equiv="content-type" content="text/html; charset=UTF-8">
-<title>Confidence-Ordered Unmasking with a Cosine Schedule for MDLM</title>
+<title>Random-Order Unmasking with a Cosine Schedule for MDLM</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
 <meta name="generator" content="ABench design-report template v2 (LaTeXML-compatible markup, modelled on arxiv.org/html)">
 <meta name="abench-schema" content="abench.design_report/v2">
@@ -126,30 +126,30 @@
 </ol></nav></nav>
 <div class="ltx_page_main"><div id="infobox" class="infobox"><div id="watermark-tr">ABench:U-DLM-005 reference submission</div></div>
 <div class="ltx_page_content"><article class="ltx_document ltx_authors_1line">
-<h1 class="ltx_title ltx_title_document">Confidence-Ordered Unmasking with a Cosine Schedule for MDLM</h1>
+<h1 class="ltx_title ltx_title_document">Random-Order Unmasking with a Cosine Schedule for MDLM</h1>
 <div class="ltx_authors"><span class="ltx_creator ltx_role_author"><span class="ltx_personname">ABench reference submission</span><span class="ltx_contact ltx_role_affiliation">Standard reference for task statement standard v2.1</span></span></div>
 
 <div id="abstract1" class="ltx_abstract"><h6 class="ltx_title ltx_title_abstract">Abstract</h6>
-<p class="ltx_p">This sampler replaces MDLM's ancestral sampling <cite class="ltx_cite ltx_citemacro_citep">(<a href="#bib.sahoo2024mdlm" class="ltx_ref">Sahoo et al., 2024</a>)</cite>, which unmasks random positions, with the confidence ordering of MaskGIT <cite class="ltx_cite ltx_citemacro_citep">(<a href="#bib.chang2022maskgit" class="ltx_ref">Chang et al., 2022</a>)</cite> and LLaDA's low-confidence remasking <cite class="ltx_cite ltx_citemacro_citep">(<a href="#bib.nie2025llada" class="ltx_ref">Nie et al., 2025</a>)</cite>: at every step it samples all masked positions, commits the most probable draws, as many as a cosine schedule prescribes, and leaves the rest masked. Sampling at temperature 1 keeps the diversity that greedy decoding would lose, which matters because low-entropy text can game generative perplexity <cite class="ltx_cite ltx_citemacro_citep">(<a href="#bib.zheng2024masked" class="ltx_ref">Zheng et al., 2024</a>)</cite>.</p></div>
+<p class="ltx_p">This reference keeps MDLM's categorical token sampling at temperature one and chooses a random reveal order independently of the sampled token values. It uses the cosine mask-count schedule to allocate the number of reveals across evaluations. This separation matters: retaining only the highest-probability draws biases the retained token distribution even when the individual draws use temperature one. Entropy and generative perplexity must both be measured on public dev before calibration.</p></div>
 
 <section id="S1" class="ltx_section"><h2 class="ltx_title ltx_title_section"><span class="ltx_tag ltx_tag_section">1</span>Introduction</h2>
-<div class="ltx_para"><p class="ltx_p">A masked diffusion model needs many evaluations when it unmasks positions at random, because early draws ignore each other. Committing confident tokens first lets later steps condition on them.</p></div>
+<div class="ltx_para"><p class="ltx_p">A sampler must choose both which positions to reveal and which token to place there. Drawing the reveal order independently of token probabilities preserves the categorical distribution at each revealed position; subsequent evaluations condition on the tokens already revealed.</p></div>
 <div class="ltx_para"><p class="ltx_p"><span class="ltx_text ltx_font_bold">Changes relative to the anchor.</span> Each item states what this submission does differently and where it is in the code.</p>
 <ol id="changes" class="ltx_enumerate">
-<li class="ltx_item">Positions are committed in order of the probability of their sampled token, following a cosine schedule, instead of uniformly at random with equal time steps. — <code class="ltx_verbatim">sampler.py: sample</code></li>
+<li class="ltx_item">Positions follow a seeded random permutation independent of token draws, with the reveal count following a cosine schedule instead of the ancestral baseline's equal time steps. — <code class="ltx_verbatim">sampler.py: sample</code></li>
 </ol></div>
 </section>
 <section id="S2" class="ltx_section"><h2 class="ltx_title ltx_title_section"><span class="ltx_tag ltx_tag_section">2</span>Related Work</h2>
 <div class="ltx_para"><p class="ltx_p">MDLM trains a time-agnostic denoiser with a simplified bound and samples ancestrally <cite class="ltx_cite ltx_citemacro_citep">(<a href="#bib.sahoo2024mdlm" class="ltx_ref">Sahoo et al., 2024</a>)</cite>. MaskGIT unmasks by confidence with a cosine schedule <cite class="ltx_cite ltx_citemacro_citep">(<a href="#bib.chang2022maskgit" class="ltx_ref">Chang et al., 2022</a>)</cite>; LLaDA remasks low-confidence predictions <cite class="ltx_cite ltx_citemacro_citep">(<a href="#bib.nie2025llada" class="ltx_ref">Nie et al., 2025</a>)</cite>. Generative perplexity rewards low-entropy samples, and reduced-precision categorical sampling lowers entropy unnoticed <cite class="ltx_cite ltx_citemacro_citep">(<a href="#bib.zheng2024masked" class="ltx_ref">Zheng et al., 2024</a>)</cite>.</p></div>
 </section>
 <section id="S3" class="ltx_section"><h2 class="ltx_title ltx_title_section"><span class="ltx_tag ltx_tag_section">3</span>Method</h2>
-<div class="ltx_para"><p class="ltx_p">With n masked positions at the start and K evaluations, after step k round(n cos(pi/2 (k+1)/K)) positions stay masked. At each step a token is drawn at every masked position from the denoiser's distribution; the draws with the highest probability are committed, up to the schedule.</p></div>
+<div class="ltx_para"><p class="ltx_p">With n masked positions at the start and K evaluations, after step k round(n cos(pi/2 (k+1)/K)) positions stay masked. A random permutation of initially masked positions is drawn once using the supplied generator. At each step tokens are sampled from the current denoiser conditional and the next scheduled positions in that permutation are committed. Prefix tokens stay unchanged, all tokens are revealed by the final step, and the network is called at most K times.</p></div>
 </section>
 <section id="S4" class="ltx_section"><h2 class="ltx_title ltx_title_section"><span class="ltx_tag ltx_tag_section">4</span>Design Rationale</h2>
-<div class="ltx_para"><p class="ltx_p">The cosine schedule commits few tokens early, when the denoiser is least certain, and many late; ordering by confidence puts the evaluations where they reduce uncertainty most.</p></div>
+<div class="ltx_para"><p class="ltx_p">The cosine schedule commits few tokens early and many late. Independent random reveal priorities prevent acceptance from preferentially keeping common tokens. A constant categorical denoiser provides a direct regression check: generated token frequencies should match its probabilities across budgets.</p></div>
 </section>
 <section id="S5" class="ltx_section"><h2 class="ltx_title ltx_title_section"><span class="ltx_tag ltx_tag_section">5</span>Scope and Limitations</h2>
-<div class="ltx_para"><p class="ltx_p">No remasking of committed tokens, no caching between steps, one schedule for all budgets. It has not been run here.</p></div>
+<div class="ltx_para"><p class="ltx_p">No remasking of committed tokens and no caching between steps; one schedule is used for all budgets. Correct categorical marginals on a context-independent denoiser do not establish real-text quality. Public dev entropy and perplexity, followed by fresh frozen calibration, are required; this report claims no advantage over ancestral sampling.</p></div>
 </section>
 
 <section id="bib" class="ltx_bibliography"><h2 class="ltx_title ltx_title_bibliography">References</h2><ul class="ltx_biblist">

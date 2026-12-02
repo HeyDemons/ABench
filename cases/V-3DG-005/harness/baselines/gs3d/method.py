@@ -64,7 +64,7 @@ def _render(params, w2c, K, h, w, sh_degree, background=None):
     colors = torch.cat([params["sh0"], params["shN"]], 1)
     out, alpha, info = rasterization(params["means"], params["quats"], torch.exp(params["scales"]),
                                      torch.sigmoid(params["opacities"]), colors, w2c, K, w, h, sh_degree=sh_degree,
-                                     backgrounds=background)
+                                     backgrounds=background, packed=False)
     return out, info
 
 

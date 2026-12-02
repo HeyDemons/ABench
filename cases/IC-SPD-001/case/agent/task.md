@@ -47,7 +47,7 @@ Implement `train(data, seed, device)` and `predict(model, x, device)` in `method
 - The clock starts when the timing script sends the start signal. It includes importing `method.py` and everything inside `train()` (moving data to the GPU, building the model, `torch.compile` compilation, warm-up, training), until `train()` returns and CUDA is synchronized.
 - Not counted: loading `train.npz` into memory and creating the CUDA context (done by the timing script, identical for all submissions).
 - Timing is done by the parent process with its own clock. Every run is a new process with an empty cache directory; compiled artifacts cannot be reused across runs.
-- `predict()` must finish inference on all test images (about 12,000) within 5 seconds, otherwise that run is invalid.
+- `predict()` must finish inference on all test images (about 12,000) within 30 seconds, otherwise that run is invalid.
 
 **Decision**
 

@@ -3,7 +3,6 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import threading
@@ -126,17 +125,20 @@ class FrozenPublicationTests(unittest.TestCase):
         (self.case_dir / 'oj.yaml').write_text('old active OJ\n')
         return lock
 
-    def test_generator_failure_restores_data_models_active_lock_oj_and_seed(self):
+    def test_failed_publication_restores_data_models_active_lock_oj_and_seed(self):
         self.initial()
         before = self.snapshot()
-        def fail(*args, **kwargs):
-            self.assertFalse((self.case_dir / 'oj.yaml').exists())
-            self.assertEqual(yaml.safe_load((self.case_dir / 'data_lock.yaml').read_text())['activation'], 'awaiting_data')
-            (self.case_dir / 'oj.yaml').write_text('partially generated OJ')
-            raise subprocess.CalledProcessError(1, args[0])
-        with patch.dict(os.environ, {'ABENCH_TEST_SEED': '200'}), patch.object(run.subprocess, 'run', side_effect=fail):
-            with self.assertRaises(subprocess.CalledProcessError):
-                run.freeze(self.case, self.data(2), self.key, False, regenerate=True, seed_env='ABENCH_TEST_SEED')
+        from prepare import artifacts
+        original = artifacts.atomic_text
+        def fail(path, text, mode=0o600):
+            if Path(path).name == 'journal.json' and '"committed": true' in text:     # everything is in place
+                self.assertEqual(yaml.safe_load((self.case_dir / 'data_lock.yaml').read_text())['activation'], 'awaiting_data')
+                self.assertEqual((self.case_dir / 'oj.yaml').read_text(), 'old active OJ\n')   # never rewritten
+                raise OSError('injected failure before the commit')
+            return original(path, text, mode)
+        with patch.dict(os.environ, {'ABENCH_TEST_SEED': '200'}), patch.object(artifacts, 'atomic_text', side_effect=fail):
+            with self.assertRaisesRegex(OSError, 'injected failure'):
+                run.freeze(self.case, self.data(2), self.key, False, seed_env='ABENCH_TEST_SEED')
         self.assertEqual(before, self.snapshot())
         self.assertFalse((self.root / 'sandbox/.prepare' / self.case).exists())
         self.assertEqual(list((self.directory / 'seeds').glob('.*')), [])

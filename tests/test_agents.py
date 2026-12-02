@@ -37,6 +37,34 @@ class ResourceInputTest(unittest.TestCase):
         self.assertIsNone(info['memory_headroom_bytes_at_start'])
 
 
+class PaperIndexStagingTest(unittest.TestCase):
+    def test_staged_copy_and_its_directory_are_on_disk_before_docker_is_used(self):
+        from agents import workspace
+        real_open, real_fsync = os.open, os.fsync
+        for exclude, expected in (([], b'full index'), (['2401.00001'], b'filtered index')):
+            with self.subTest(exclude=exclude), tempfile.TemporaryDirectory() as raw:
+                root = Path(raw)
+                (root / 'index.sqlite').write_bytes(b'full index')
+                (root / 'papers').mkdir()
+                dst = root / 'papers' / 'current.sqlite'
+                opened, synced = {}, []
+                def track_open(path, flags, *rest):
+                    fd = real_open(path, flags, *rest)
+                    opened[fd] = Path(path)
+                    return fd
+                def track_fsync(fd):
+                    synced.append(opened.get(fd))
+                    real_fsync(fd)
+                with patch('agents.workspace.os.open', side_effect=track_open), \
+                        patch('agents.workspace.os.fsync', side_effect=track_fsync), \
+                        patch('agents.workspace.filtered_paper_index',
+                              side_effect=lambda src, ids, out: out.write_bytes(b'filtered index')) as filtered:
+                    workspace.stage_paper_index(str(root / 'index.sqlite'), exclude, dst)
+                self.assertEqual(dst.read_bytes(), expected)
+                self.assertEqual(filtered.called, bool(exclude))
+                self.assertEqual(synced, [dst, dst.parent])
+
+
 class AgentsTest(unittest.TestCase):
     def setUp(self):
         self.args = SimpleNamespace(backend='docker', claude_bin='claude', claude_effort=None,
@@ -73,10 +101,10 @@ class AgentsTest(unittest.TestCase):
 
     def test_only_configured_model_host_and_source_are_recorded(self):
         with patch.dict(os.environ, {'ANTHROPIC_BASE_URL': 'https://gateway.example.com/anthropic'}):
-            ep = resolve(self.agent)                         # default model: the environment may redirect it
-            self.assertEqual((ep['source'], ep['host']), ('environment', 'gateway.example.com'))
-            with self.assertRaisesRegex(ValueError, 'contradicts'):
-                resolve(self.agent, 'claude-sonnet')         # a named configuration is never silently redirected
+            for name in (None, 'claude-sonnet'):             # the default or a named configuration: never redirected
+                with self.subTest(model=name), \
+                        self.assertRaisesRegex(ValueError, 'ANTHROPIC_BASE_URL .*unset it, or pass --base-url'):
+                    resolve(self.agent, name)
             self.assertEqual(resolve(self.agent, 'claude-sonnet', base_url='https://gateway.example.com/anthropic')['source'],
                              'command_line')
         with patch.dict(os.environ, {'ANTHROPIC_BASE_URL': 'https://api.deepseek.com/anthropic/'}):

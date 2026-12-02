@@ -1,13 +1,14 @@
 case: PH-MLIP-003
 title: 'A Random-Feature Force Field Fitted to Energies and Forces'
 abstract: >-
-  This submission is a deliberately simple reference potential: per molecule, the energy is a linear function of random
-  Fourier features [@rahimi2007rff] of the standardised inverse interatomic distances plus a quadratic term in each
-  of them, and the forces are its analytic negative gradient. Because the forces are linear in the feature weights, the weights are fitted to energies and
-  forces jointly by regularised least squares, so that the 3N force labels of every configuration shape the fit, the
-  idea behind gradient-domain machine learning [@chmiela2017gdml]. It runs in NumPy on the CPU. It has not been run on
-  rMD17, which could not be downloaded where the case was built; it is expected to be far less accurate than the
-  anchor's equivariant message passing [@batatia2022mace].
+  This submission is a deliberately simple reference potential: per molecule, the energy is a linear function of
+  random Fourier features [@rahimi2007rff] of the standardised inverse interatomic distances plus a quadratic term
+  in each of them, and the forces are its analytic negative gradient. Because the forces are linear in the feature
+  weights, the weights are fitted to energies and forces jointly by regularised least squares, so that the 3N force
+  labels of every configuration shape the fit, the idea behind gradient-domain machine learning [@chmiela2017gdml].
+  It runs in NumPy on the CPU. A conservative extrapolation prior is always included in its energy and forces; it
+  uses only the public training distances and does not detect molecular dynamics. It is expected to be less accurate
+  than the anchor's equivariant message passing [@batatia2022mace].
 sections:
 - title: Introduction
   paras:
@@ -27,10 +28,16 @@ sections:
   paras:
   - >-
     For a configuration x with pair distances r_p, D_p = 1/r_p is standardised with the training statistics; φ_k =
-    √(2/F) cos(W_k · D + b_k) with F = 2,000, W ~ N(0, ℓ⁻²) and ℓ the median distance between descriptors, extended by
-    one quadratic feature 0.1 · D_p² per pair. E = c + w·φ,
-    F = −Σ_k w_k ∂φ_k/∂x by the chain rule through D. The normal equations of the stacked energy and force residuals are
-    accumulated over configurations and solved with a ridge proportional to their trace.
+    √(2/F) cos(W_k · D + b_k) with F = 2,000, W ~ N(0, ℓ⁻²) and ℓ the median distance between descriptors,
+    extended by one quadratic feature 0.1 · D_p² per pair. E = c + w·φ, F = −Σ_k w_k ∂φ_k/∂x by the chain rule
+    through D. The normal equations of the stacked energy and force residuals are accumulated over configurations
+    and solved with a ridge proportional to their trace. A pair's support interval is [max(μ/2, μ−4σ), μ+4σ],
+    where μ and σ are the training distance mean and standard deviation, with a 0.01 Å standard-deviation floor.
+    Below the lower endpoint l, add E_rep = kBT/2 · [(l/r)^6−1]²; above the upper endpoint u, covalent bonds add
+    E_bond = k/2 · (r−u)², with k = kBT/σ² at 500 K. Both terms vanish inside support and their analytic negative
+    gradients are included in every force prediction. Covalent pairs are inferred from training geometry and
+    covalent radii, identically for every molecule. Coefficient contraction before position differentiation avoids
+    materialising the feature Jacobian during dynamics.
   algorithm_caption: Fit for one molecule
   algorithm:
   - D ← 1/r over all pairs; standardise; draw W, b
@@ -39,18 +46,22 @@ sections:
 - title: Design Rationale
   paras:
   - >-
-    The energy is a smooth function of positions, so the forces are conservative and the dynamics conserves the energy
-    of the model up to the integrator; inverse distances emphasise short-range, strongly varying interactions; and the
-    linear fit is exact and fast, which makes the reference reproducible on any machine. The Fourier features are
-    bounded, so far from the training data their forces fade and a molecule would fly apart; the quadratic pair terms
-    keep restoring forces there. On a synthetic test molecule, adding them turned every 10-ps trajectory from unstable
-    (broken within 40 fs) to stable and lowered the force error from 0.64 to 0.10 kcal/mol/Å.
+    The energy is continuously differentiable away from atom collisions, and the returned forces are its negative
+    gradient. The original claim that fitted inverse-distance quadratic terms guarantee restoring forces was
+    incorrect: their coefficients can be negative, and their energy remains bounded when a bond dissociates. The
+    added repulsive core dominates a negative inverse-quadratic collapse; the positive bonded tail grows on
+    dissociation. This is a single conservative potential for both labelled configurations and trajectories, with
+    no batch-size, dynamics-state or stability-threshold branch. It does not guarantee accuracy far outside
+    training support. The public validator separately records force/energy MAE and same-start trajectory
+    stability, so stability cannot substitute for predictive quality.
 - title: Scope and Limitations
+  blank_line_before: true
   paras:
   - >-
-    The descriptor depends on the fixed atom order and is not permutation invariant, there is no notion of locality or
-    transferability across molecules, the random features limit accuracy, and the model has not been run on the real
-    data.
+    The descriptor depends on the fixed atom order and is not permutation invariant, there is no notion of
+    locality or transferability across molecules, the random features limit accuracy, and the extrapolation prior
+    is a modelling assumption rather than a replacement for labelled-data accuracy. Public dev validation and a
+    fresh formal calibration are separate requirements.
 references:
 - id: batatia2022mace
   title: 'MACE: Higher Order Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields'
@@ -112,8 +123,10 @@ changes:
 - text: The potential is a linear model on random Fourier features of inverse distances instead of an equivariant
     message-passing network.
   code: 'ff.py: Model'
-- text: A quadratic feature in each standardised inverse distance keeps restoring forces outside the training data.
-  code: 'ff.py: Model.features, QUAD'
+- text: >-
+    Unconstrained quadratic inverse-distance features improve the local fit; a separate nonnegative repulsive core
+    and bonded tail supply conservative extrapolation outside public-data support.
+  code: 'ff.py: Model.predict, fit'
 - text: Weights are fitted to energies and forces jointly by regularised least squares instead of stochastic gradient
     training.
   code: 'ff.py: fit'

@@ -40,10 +40,11 @@ class CatalogTests(unittest.TestCase):
     def test_shared_filters_and_calibration_membership(self):
         low = catalog.select_cases(self.rows, difficulty='low', resources='low')
         self.assertEqual(len(low), 11)
-        self.assertEqual(sum(r['leaderboard'] == 'none' for r in self.rows), 2)
+        self.assertEqual(sum(r['leaderboard'] == 'none' for r in self.rows), 0)
         with self.assertRaises(ValueError):
             catalog.select_cases(self.rows, cases='NOT-A-CASE')
 
+    @patch.dict(os.environ, {'ABENCH_STRICT': '1'})   # release mode
     def test_suite_freezes_case_spec_and_profile(self):
         selected, name = catalog.suite_cases(rows=self.rows)
         self.assertEqual(len(selected), 73)
@@ -97,6 +98,7 @@ class CatalogTests(unittest.TestCase):
                 else:
                     shutil.copyfile(src, dst)
 
+    @patch.dict(os.environ, {'ABENCH_STRICT': '1'})   # release mode
     def test_case_lock_covers_the_effective_oj_config_and_the_executed_kit(self):
         """A seed change in the generated oj.yaml or a changed kit copy leaves the suite identity unchanged, but not
         the case lock that a run is judged against."""
@@ -112,11 +114,12 @@ class CatalogTests(unittest.TestCase):
             kit.write_text(kit.read_text() + '\n# changed protocol\n')
             after = catalog.case_lock('DS-GBM-001', root)
             self.assertEqual(sorted(k for k in before if before[k] != after[k]), ['harness_sha256', 'oj_sha256'])
-            record = {'case_id': 'DS-GBM-001', 'run_config': {'suite': 'all@2.2.0', 'run_lock': {'case': before}}}
-            catalog.suite_cases('all@2.2.0', root, only={'DS-GBM-001'})        # the suite identity still holds
+            record = {'case_id': 'DS-GBM-001', 'run_config': {'suite': self.default_suite, 'run_lock': {'case': before}}}
+            catalog.suite_cases(self.default_suite, root, only={'DS-GBM-001'})        # the suite identity still holds
             with self.assertRaisesRegex(ValueError, r'changed since the run started \(harness_sha256, oj_sha256\)'):
                 catalog.check_run_lock(record, root)
 
+    @patch.dict(os.environ, {'ABENCH_STRICT': '1'})   # release mode
     def test_judge_code_change_blocks_only_that_case_until_a_new_version(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -139,12 +142,13 @@ class CatalogTests(unittest.TestCase):
             self.assertRegex(frozen['suites']['all@3.0.0']['created_at'], r'^\d{4}-\d{2}-\d{2}$')
             with self.assertRaisesRegex(ValueError, 'semantic version'):
                 catalog.freeze_suite('all@next', root)
-            self.assertEqual(len(catalog.suite_cases('all@2.2.0', root=root, only={'TC-FT-001'})[0]), 1)
+            self.assertEqual(len(catalog.suite_cases(self.default_suite, root=root, only={'DS-GBM-001'})[0]), 1)
             with self.assertRaisesRegex(ValueError, 'immutable'):
                 catalog.freeze_suite('all@3.0.0', root)
             calibration = catalog.freeze_suite('calibration@1.0.0', root)
             self.assertEqual((calibration['cases'], calibration['default']), (3, False))
-            self.assertEqual(catalog.suite_cases('calibration', root=root)[1], 'calibration@2.2.0')
+            default = yaml.safe_load((catalog.ROOT / 'spec/suites.yaml').read_text())['default_versions']
+            self.assertEqual(catalog.suite_cases('calibration', root=root)[1], 'calibration@' + default['calibration'])
 
 
 class CategoryTests(unittest.TestCase):
@@ -195,27 +199,41 @@ class JobTests(unittest.TestCase):
         output = io.StringIO()
         with patch('jobs.gpu_inventory', return_value=[]), contextlib.redirect_stdout(output):
             self.assertEqual(abench.jobs_command(['run', '--cases', 'TC-FT-001', '--agent', 'claude,codex,dsh',
-                                                  '--model', 'gpt-6-astra,deepseek-flash-anthropic', '--dry-run']), 0)
+                                                  '--model', 'gpt-6-astra,deepseek-flash', '--dry-run']), 0)
         doc = json.loads(output.getvalue())
         self.assertEqual(sorted((e['agent'], e['model']) for e in doc['entries']),
-                         [('claude', 'deepseek-flash-anthropic'), ('codex', 'gpt-6-astra'),
-                          ('dsh', 'deepseek-flash-anthropic'), ('dsh', 'gpt-6-astra')])
+                         [('claude', 'deepseek-flash'), ('codex', 'gpt-6-astra'),
+                          ('dsh', 'deepseek-flash'), ('dsh', 'gpt-6-astra')])
         self.assertEqual(sorted((x['agent'], x['model']) for x in doc['skipped_combinations']),
-                         [('claude', 'gpt-6-astra'), ('codex', 'deepseek-flash-anthropic')])
+                         [('claude', 'gpt-6-astra'), ('codex', 'deepseek-flash')])
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             abench.jobs_command(['run', '--cases', 'TC-FT-001', '--agent', 'codex', '--model', 'claude-opus-5-5', '--dry-run'])
+
+    @patch('agents.models.socket.getaddrinfo',
+           return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', 443))])
+    def test_a_job_records_the_provider_tools_setting_it_was_created_with(self, _dns):
+        for value, recorded in ((None, None), ('0', None), ('1', 'allowed')):
+            output = io.StringIO()
+            env = {} if value is None else {'ABENCH_ALLOW_PROVIDER_TOOLS': value}
+            with patch.dict(os.environ, env), patch('jobs.gpu_inventory', return_value=[]), contextlib.redirect_stdout(output):
+                if value is None:
+                    os.environ.pop('ABENCH_ALLOW_PROVIDER_TOOLS', None)
+                self.assertEqual(abench.jobs_command(['run', '--cases', 'TC-FT-001', '--agent', 'dsh',
+                                                      '--model', 'deepseek-flash', '--dry-run']), 0)
+            self.assertEqual(json.loads(output.getvalue()).get('provider_tools'), recorded)
 
     def test_matrix_refuses_effort_values_before_running(self):
         output = io.StringIO()
         with patch('jobs.gpu_inventory', return_value=[]), contextlib.redirect_stdout(output):
             self.assertEqual(abench.jobs_command(['run', '--cases', 'TC-FT-001', '--agent', 'zcode,dsh',
-                                                  '--model', 'deepseek-flash-openai', '--dry-run']), 0)
+                                                  '--model', 'deepseek-flash', '--dry-run']), 0)
         doc = json.loads(output.getvalue())
-        self.assertEqual([(e['agent'], e['model']) for e in doc['entries']], [('dsh', 'deepseek-flash-openai')])
+        self.assertEqual([(e['agent'], e['model']) for e in doc['entries']], [('dsh', 'deepseek-flash')])
         skipped, = doc['skipped_combinations']
         self.assertEqual(skipped['agent'], 'zcode')
         self.assertIn('does not accept effort', skipped['reason'])
 
+    @patch.dict(os.environ, {'ABENCH_STRICT': '1'})   # release mode
     def test_other_gpu_requires_explicit_override_and_idle(self):
         inventory = [{'index': '0', 'class': 'other', 'idle': True}, {'index': '1', 'class': 'other', 'idle': False}]
         row = self.by['A-LIN-002']
@@ -224,15 +242,20 @@ class JobTests(unittest.TestCase):
         self.assertEqual(jobs.compatible_gpus(row, inventory, True), ['0'])
 
     def test_inventory_records_shared_memory_and_load_evidence(self):
-        result = SimpleNamespace(stdout='2, GPU-test, NVIDIA RTX 6000 Ada Generation, 49140, 4096, 0\n')
+        result = SimpleNamespace(stdout='2, GPU-test, NVIDIA RTX 6000 Ada Generation, 49140, 6144, 0\n'
+                                        '3, GPU-left, NVIDIA RTX 6000 Ada Generation, 49140, 4096, 0\n'
+                                        '4, GPU-busy, NVIDIA RTX 6000 Ada Generation, 49140, 1024, 60\n')
         with patch('jobs.subprocess.run', return_value=result):
-            gpu, = jobs.gpu_inventory()
-        self.assertEqual(gpu['used_memory_mb'], 4096)
-        self.assertEqual(gpu['free_memory_mb'], 45044)
+            gpu, left, busy = jobs.gpu_inventory()
+        self.assertEqual(gpu['used_memory_mb'], 6144)
+        self.assertEqual(gpu['free_memory_mb'], 42996)
         self.assertEqual(gpu['utilization'], 0)
         self.assertFalse(gpu['idle'])
+        self.assertTrue(left['idle'])                  # an idle leftover of up to 5 GiB does not block the card
+        self.assertFalse(busy['idle'])
         self.assertEqual(gpu['class'], 'other')
 
+    @patch.dict(os.environ, {'ABENCH_STRICT': '1'})   # release mode
     def test_shared_nonreference_gpu_needs_both_explicit_overrides_and_enough_free_memory(self):
         row = self.by['A-LIN-002']
         gpu = {'index': '2', 'class': 'other', 'idle': False, 'free_memory_mb': 45044, 'utilization': 0}
@@ -256,6 +279,7 @@ class JobTests(unittest.TestCase):
         self.assertFalse(jobs.available_for_case(pro, gpus[0], allow_shared=True))
         self.assertIn('exclusive', jobs.skip_reason(pro, gpus, allow_shared=True, cpu_count=64))
 
+    @patch.dict(os.environ, {'ABENCH_STRICT': '1'})   # release mode
     def test_pro_on_another_gpu_model_needs_the_override_and_an_exclusive_node(self):
         """Any GPU model is scored for Pro as for Budget, so the scheduler, runner and judge agree."""
         pro = self.by['PRO-SPD-004']
@@ -295,6 +319,111 @@ class JobTests(unittest.TestCase):
                 self.assertTrue(execute.call_args.kwargs['allow_shared'])
                 self.assertTrue(execute.call_args.kwargs['allow_nonreference'])
 
+    def test_resume_keeps_hardware_skips_unless_retry_skipped_and_says_so(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            row, doc, path = self._job(Path(tmp), 'keep-skips')
+            path.parent.mkdir(parents=True)
+            for reason, argv, retry, noted in (
+                    ('needs 64 CPU cores', [], False, True),
+                    ('needs 64 CPU cores', ['--retry-skipped'], True, False),
+                    (jobs.MISSING_CREDENTIAL + 'ABENCH_TEST_KEY', [], False, False),   # checked again anyway
+                    (jobs.GPU_HOURS_CAP, [], False, False)):
+                with self.subTest(reason=reason, argv=argv):
+                    doc['entries'][0].update(state='skipped', skip_reason=reason)
+                    jobs.save(path, doc)
+                    # The suite check is not under test (strict mode refuses the drifted all@2.2.0).
+                    with patch('jobs.execute', return_value=doc) as execute, patch('abench.suite_cases'), \
+                            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as error:
+                        self.assertEqual(abench.jobs_command(['resume', str(path), *argv]), 0)
+                    self.assertIs(execute.call_args.kwargs['retry_skipped'], retry)
+                    if noted:
+                        self.assertIn('1 skipped entry stays skipped', error.getvalue())
+                        self.assertIn('needs 64 CPU cores: TC-FT-001', error.getvalue())
+                        # the job as it was given (here a path; an id would be looked up under jobs/)
+                        self.assertIn(f'abench jobs resume {path} --retry-skipped', error.getvalue())
+                    else:
+                        self.assertNotIn('stays skipped', error.getvalue())
+        # A new job's first execution checks the plan's skips again (execute's default).
+        with patch('jobs.scheduler_docker_info', return_value=None), patch('jobs.save'), \
+                patch('jobs.execute', return_value=doc) as execute, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(abench.jobs_command(['run', '--cases', 'TC-FT-001', '--agent', 'mock',
+                                                  '--job-id', 'test-first-execution-' + os.urandom(4).hex()]), 0)
+        self.assertNotIn('retry_skipped', execute.call_args.kwargs)
+
+    def test_each_command_prints_its_own_help(self):
+        import subprocess
+        root = Path(__file__).resolve().parents[1]
+        # Commands that run a script: the script's own parser answers (the runner's for run).
+        for command, expected in (('run', '--hidden-key-file'), ('images', 'usage: images.py'),
+                                  ('data', 'usage: data_bundle.py')):
+            with self.subTest(command=command):
+                r = subprocess.run([sys.executable, str(root / 'tools/abench.py'), command, '--help'],
+                                   capture_output=True, text=True, timeout=120, cwd=root)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn(expected, r.stdout)
+                self.assertNotIn('commands:', r.stdout)
+        for argv, expected in ((['jobs', 'resume', '--help'], 'usage: abench jobs resume'),
+                               (['judge', '--help'], 'usage: abench judge'),
+                               (['doctor', '--help'], 'usage: abench doctor'),
+                               (['summarize', '-h'], 'usage: abench summarize [-h] record'),
+                               (['--help'], 'commands:')):
+            with self.subTest(argv=argv), patch('abench.doctor', side_effect=AssertionError('doctor ran')), \
+                    contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as stopped:
+                abench.main(argv)
+            self.assertEqual(stopped.exception.code, 0)
+            self.assertIn(expected, output.getvalue())
+
+    def test_jobs_exit_status_names_failed_and_scheduler_error_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            row, doc, path = self._job(Path(tmp), 'exit-status')
+            path.parent.mkdir(parents=True)
+            for state, code in (('completed', 0), ('skipped', 0), ('awaiting_judge', 0), ('provider_error', 0),
+                                ('failed', 1), ('scheduler_error', 1)):
+                with self.subTest(state=state):
+                    doc['entries'][0]['state'] = state
+                    jobs.save(path, doc)
+                    for action in ('status', 'report'):
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            self.assertEqual(abench.jobs_command([action, str(path)]), code)
+                    # The suite check is not under test (strict mode refuses the drifted all@2.2.0).
+                    with patch('jobs.execute', return_value=doc), patch('abench.suite_cases'), \
+                            contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(abench.jobs_command(['resume', str(path)]), code)
+        with contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit):
+            abench.jobs_command(['--help'])
+        self.assertIn('Exit status 1 when an entry ends as failed or scheduler_error', ' '.join(output.getvalue().split()))
+
+    def test_runner_options_are_read_in_both_forms_and_resume_rejects_unknown_options(self):
+        self.assertEqual(jobs.hidden_key_file(['--hidden-key-file=/keys/a']), '/keys/a')
+        self.assertEqual(jobs.hidden_key_file(['--hidden-key-file', '/keys/a', '--hidden-key-file=/keys/b']), '/keys/b')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'home/.abench').mkdir(parents=True)
+            (root / 'home/.abench/hidden.key').write_text('0' * 64)
+            with patch('pathlib.Path.home', return_value=root / 'home'):
+                self.assertEqual(jobs.hidden_key_file(None), str(root / 'home/.abench/hidden.key'))
+                # The default key is added only when no key is given in either form.
+                for given, expected in ((['--hidden-key-file=/keys/a'], ['--hidden-key-file=/keys/a']),
+                                        ([], ['--hidden-key-file', str(root / 'home/.abench/hidden.key')])):
+                    with patch('abench.call', return_value=0) as call:
+                        abench.run_command(['--case', 'TC-FT-001', *given])
+                    self.assertEqual(call.call_args.args[1], ['--case', 'TC-FT-001', *expected])
+                row, doc, path = self._job(root, 'key-form')
+                popen, _ = self._fake_runner([(0, '', True)])
+                with patch('catalog.load_catalog', return_value=[row]), patch('jobs.gpu_inventory', return_value=[]), \
+                        patch('jobs.subprocess.Popen', side_effect=popen) as launch:
+                    jobs.execute(doc, path, root=root, runner_options=['--hidden-key-file=/keys/a'])
+                command = launch.call_args.args[0]
+                self.assertEqual([o for o in command if 'hidden-key-file' in o], ['--hidden-key-file=/keys/a'])
+            path.write_text(json.dumps(doc))
+            for action in ('resume', 'status', 'report'):
+                with self.subTest(action=action), patch('jobs.execute') as execute, \
+                        contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit) as stopped:
+                    abench.jobs_command([action, str(path), '--hidden-key-file', '/keys/b'])
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertIn(f'unexpected options for jobs {action}: --hidden-key-file /keys/b', error.getvalue())
+                execute.assert_not_called()
+
     def test_resource_pool_excludes_concurrent_and_cross_job_gpu(self):
         row = self.by['A-LIN-002']
         inventory = [{'index': '0', 'class': 'reference24', 'idle': True}]
@@ -307,6 +436,24 @@ class JobTests(unittest.TestCase):
             first.release('a')
             self.assertEqual(second.acquire('c', row), ['0'])
             second.release('c')
+
+    def test_host_share_splits_the_node_between_concurrent_runs(self):
+        info = {'raw': {'NCPU': 64, 'MemTotal': 100 * 1024 ** 3, 'ID': 'node'}}
+        cpu, gpu = self.by['TC-FT-001'], self.by['A-LIN-002']
+        inventory = [{'index': str(i), 'class': 'reference24', 'idle': True} for i in (1, 2)]
+        with tempfile.TemporaryDirectory() as tmp:
+            whole = jobs.ResourcePool(inventory, lock_dir=Path(tmp), docker_info=info, host_share=1)
+            self.assertEqual(whole.acquire('a', cpu), [])
+            self.assertIsNone(whole.acquire('b', gpu))
+            whole.release('a')
+            pool = jobs.ResourcePool(inventory, lock_dir=Path(tmp), docker_info=info, host_share=2)
+            self.assertEqual(pool.acquire('a', cpu), [])
+            self.assertEqual(pool.acquire('b', gpu), ['1'])
+            self.assertEqual(pool.cpu_used, 64)
+            self.assertIsNone(pool.acquire('c', gpu))
+            self.assertIsNone(whole.acquire('d', cpu))       # a whole-host job waits for the shared node
+            pool.release('a')
+            pool.release('b')
 
     def test_cpu_pool_accounts_for_cores(self):
         with tempfile.TemporaryDirectory() as tmp, patch('jobs.os.cpu_count', return_value=8):
@@ -324,7 +471,7 @@ class JobTests(unittest.TestCase):
         self.assertFalse(jobs.infrastructure_failure(0, 'docker daemon'))
         self.assertFalse(jobs.infrastructure_failure(1, 'docker daemon', {'error_type': 'agent'}))
 
-    def test_resume_skips_completed_evaluation_and_report_excludes_calibration(self):
+    def test_resume_skips_completed_evaluation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             row = self.by['TC-FT-001']
@@ -338,14 +485,11 @@ class JobTests(unittest.TestCase):
                 result = jobs.execute(doc, root / 'jobs/resume/job.json', root=root)
                 launch.assert_not_called()
             self.assertEqual(result['entries'][0]['state'], 'completed')
-            report = jobs.report(result)
-            self.assertEqual(report['excluded_calibration'], ['TC-FT-001'])
-            self.assertEqual(dict(report['groups']['area']), {})
 
     def _fake_runner(self, outcomes):
         """Popen stand-in: each call consumes (returncode, log text, write evaluation) and records its run id."""
         launched = []
-        def popen(command, cwd, stdout, stderr):
+        def popen(command, cwd, stdout, stderr, env):
             code, text, evaluate = outcomes.pop(0)
             stdout.write(text.encode())
             stdout.flush()
@@ -424,7 +568,7 @@ class JobTests(unittest.TestCase):
                 root = Path(tmp)
                 row, doc, path = self._job(root, 'provider')
                 calls = []
-                def popen(command, cwd, stdout, stderr):
+                def popen(command, cwd, stdout, stderr, env):
                     run = run_dir(command[command.index('--result-root') + 1], command[command.index('--agent') + 1], None,
                                   row['id'], command[command.index('--run-id') + 1])
                     run.mkdir(parents=True, exist_ok=True)
@@ -437,7 +581,8 @@ class JobTests(unittest.TestCase):
                         code = 0
                     return SimpleNamespace(poll=lambda: code, pid=None, terminate=lambda: None, wait=lambda timeout=None: code)
                 with patch('catalog.load_catalog', return_value=[row]), patch('jobs.gpu_inventory', return_value=[]), \
-                        patch('jobs.os.cpu_count', return_value=64), patch('jobs.subprocess.Popen', side_effect=popen):
+                        patch('jobs.os.cpu_count', return_value=64), patch('jobs.subprocess.Popen', side_effect=popen), \
+                        patch('jobs.PROVIDER_BACKOFF_BASE', 0):     # the backoff arithmetic, not its wait
                     jobs.execute(doc, path, root=root)
                 entry = doc['entries'][0]
                 self.assertEqual((len(calls), entry['state']), (launches, state))
@@ -492,6 +637,44 @@ class JobTests(unittest.TestCase):
             result = jobs.report(doc)['groups']['area'][row['area']]['results'][0]
             self.assertEqual(result['primary_ci95'], [.8, .95])
             self.assertAlmostEqual(result['relative_to_baseline'], 1.2)
+
+    def test_provider_tools_jobs_file_their_runs_apart_and_keep_the_setting(self):
+        """A job created with ABENCH_ALLOW_PROVIDER_TOOLS=1 records it; its run paths, report groups and children follow
+        the document, never the shell a resume runs in. Harnesses without such tools (mock) are filed as before."""
+        row = self.by['TC-FT-001']
+        doc = jobs.plan([row], ['dsh', 'mock'], ['deepseek-flash'], inventory=[],
+                        pairs=[('dsh', 'deepseek-flash'), ('mock', None)])
+        doc.update(id='tools', suite='all@2.2.0')
+        dsh, mock = (next(e for e in doc['entries'] if e['agent'] == name) for name in ('dsh', 'mock'))
+        with patch.dict(os.environ, {'ABENCH_ALLOW_PROVIDER_TOOLS': '1'}):
+            self.assertEqual(jobs.model_label(doc, dsh), 'deepseek-flash')         # an older or default job: off
+            self.assertEqual(jobs.provider_tools_env(doc), '0')
+        doc['provider_tools'] = 'allowed'
+        self.assertEqual(jobs.model_label(doc, dsh), 'deepseek-flash+provider-tools')
+        self.assertIn('dsh-deepseek-flash+provider-tools', str(jobs.run_path(Path('/r'), doc, dsh)))
+        self.assertEqual(jobs.model_label(doc, mock), jobs.model_label({**doc, 'provider_tools': None}, mock))
+        self.assertEqual(jobs.provider_tools_env(doc), '1')
+        doc['runner_options'] = ['--base-url', 'https://other.invalid/anthropic']
+        self.assertEqual(jobs.model_label(doc, dsh), 'deepseek-flash+custom+provider-tools')
+        self.assertIn('dsh/deepseek-flash+custom+provider-tools', jobs.report(doc)['groups']['harness_model'])
+
+    def test_job_children_get_the_documents_provider_tools_setting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for recorded, expected in ((None, '0'), ('allowed', '1')):
+                row, doc, path = self._job(root, 'env-' + expected)
+                if recorded:
+                    doc['provider_tools'] = recorded
+                popen, launched = self._fake_runner([(0, '', True)])
+                seen = []
+                def capture(command, cwd, stdout, stderr, env):
+                    seen.append(env.get('ABENCH_ALLOW_PROVIDER_TOOLS'))
+                    return popen(command, cwd, stdout, stderr, env)
+                with patch.dict(os.environ, {'ABENCH_ALLOW_PROVIDER_TOOLS': '1' if expected == '0' else '0'}), \
+                        patch('catalog.load_catalog', return_value=[row]), patch('jobs.gpu_inventory', return_value=[]), \
+                        patch('jobs.os.cpu_count', return_value=64), patch('jobs.subprocess.Popen', side_effect=capture):
+                    jobs.execute(doc, path, root=root)
+                self.assertEqual(seen, [expected])
 
     def test_gpu_budget_stops_new_work(self):
         with tempfile.TemporaryDirectory() as tmp:

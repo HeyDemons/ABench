@@ -37,9 +37,10 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     for m in MOLECULES:
         with np.load(data / f"{m}.npz", allow_pickle=False) as z:
-            pos, e, f = z["pos"], z["energy"], z["forces"]
-        model = fit(pos, e, f, n_features=200 if a.quick else N_FEATURES, reg=REG, energy_weight=ENERGY_WEIGHT)
-        np.savez(out / f"{m}.npz", W=model.W, b=model.b, w=model.w, c=np.asarray(model.c), mu=model.mu, sd=model.sd)
+            pos, e, f, atoms = z["pos"], z["energy"], z["forces"], z["z"]
+        model = fit(pos, e, f, n_features=200 if a.quick else N_FEATURES, reg=REG, energy_weight=ENERGY_WEIGHT, z=atoms)
+        np.savez(out / f"{m}.npz", W=model.W, b=model.b, w=model.w, c=np.asarray(model.c), mu=model.mu, sd=model.sd,
+                 pair_lower=model.pair_lower, pair_upper=model.pair_upper, bond_stiffness=model.bond_stiffness)
         print(m, "fitted", flush=True)
     return 0
 

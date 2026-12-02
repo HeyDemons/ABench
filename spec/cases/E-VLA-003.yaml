@@ -161,9 +161,10 @@ oj:
     code_audit: "the operator checks that the policy uses the backbone it is given and that nothing in the checkpoint is a table of states or trajectories"
 
 environment:
-  profile: gpu-torch-sim
+  profile: abench-lerobot
   version: 1.0.0
 resources:
+  pids: 2048
   budget_tier: budget
   hardware:
     reference: RTX 4090 24GB

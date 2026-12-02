@@ -3,9 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
-import os
-import stat
 import sys
 import tempfile
 import types
@@ -109,19 +106,6 @@ class SourceVerification(unittest.TestCase):
             (self.raw / "a.parquet").write_bytes(b"changed")
             with self.assertRaisesRegex(SystemExit, "source verification failed"):
                 run.verify_sources(source, self.raw, allow_unverified=True)
-
-
-class SeedEscrow(unittest.TestCase):
-    def test_escrow_is_private(self):
-        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"ABENCH_TEST_SEED": "424242"}):
-            key = Path(d) / "keys" / "hidden.key"
-            key.parent.mkdir()
-            key.write_bytes(b"k")
-            p = Path(run.escrow_seed("X-TEST-001", "ABENCH_TEST_SEED", key, "ab" * 32))
-            self.assertEqual(p.parent, (key.parent / "seeds").resolve())
-            self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600)
-            rec = json.loads(p.read_text())
-            self.assertEqual((rec["seed"], rec["case"], rec["hidden_sha256_plain"]), ("424242", "X-TEST-001", "ab" * 32))
 
 
 class GeneratedCasesDeclareSeeds(unittest.TestCase):

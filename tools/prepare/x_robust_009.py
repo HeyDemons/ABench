@@ -29,7 +29,6 @@ SOURCES = [{"name": "clinc/oos-eval data/data_full.json", "url": f"https://githu
            {"name": "roberta-base/", "url": "https://huggingface.co/FacebookAI/roberta-base/tree/e2da8e2f811d1448a5b465c236feacd80ffbac7b",
             "files": ["config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.txt"],
             "license": "MIT", "note": "RAW/roberta-base/"}]
-GROUPS = {"in_scope": 0, "out_of_scope": 1, "banking77": 2, "typo": 3}
 
 
 def typos(text: str, rng: np.random.Generator, rate: float = 0.06) -> str:

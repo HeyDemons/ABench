@@ -3,7 +3,8 @@
 Public: the 20 demonstration files (50 per task; yifengzhu-hf/LIBERO-datasets @f13aa24a, Apache-2.0), verbatim.
 Models: SmolVLM2-500M-Video-Instruct (HuggingFaceTB @7b375e1b, Apache-2.0), the frozen backbone the evaluator loads,
 and smolvla_base (lerobot @d9f33c94, Apache-2.0), SmolVLA's pretrained weights as an optional starting point.
-Hidden: 10 new initial states per task of both suites (secret seed ABENCH_E_VLA_SEED; e_rt_002.held_out).
+Hidden: 10 new initial states per task of both suites (secret seed ABENCH_E_VLA_SEED; e_rt_002.held_out, whose
+stability test and in-image freeze apply here too).
 """
 from __future__ import annotations
 

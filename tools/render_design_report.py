@@ -13,12 +13,15 @@ Source format:
     - title: Introduction
       paras: [text, ...]
       subsections: [{title, paras, algorithm: [lines]}]
+      blank_line_before: true     # optional: an empty line before the section, as in a report edited after rendering
   changes:                        # required for design reports (not judgment reports): end of S1 as <ol id="changes">
     - {text: "what differs from the anchor/baseline and why", code: "model.py: function"}
   references: [{id, title, authors, year, venue?, arxiv?|doi?|url?, used_for, code_location}]
 Inline markup in paragraphs: [@id] or [@id1;@id2] citations, `code`, **bold**, *italic*.
 
   python3 tools/render_design_report.py SRC.yaml OUT_SUBMISSION_DIR
+  python3 tools/render_design_report.py --check    # every source under spec/*/reports/ renders its reference
+                                                     # submission's report/index.html and references.yaml byte for byte
 """
 from __future__ import annotations
 
@@ -135,7 +138,7 @@ def render(src: dict) -> tuple[str, str]:
                 parts.append(_algorithm(ss["algorithm"], alg_n, ss.get("algorithm_caption", ss["title"]), refs))
             parts.append("</section>")
         parts.append("</section>")
-        body.append("\n".join(parts))
+        body.append(("\n" if sec.get("blank_line_before") else "") + "\n".join(parts))
     toc.append('<li class="ltx_tocentry ltx_tocentry_section"><a href="#bib" class="ltx_ref"><span class="ltx_text ltx_ref_title">References</span></a></li>')
     case = src["case"]
     title = html.escape(src["title"])
@@ -185,7 +188,26 @@ def render(src: dict) -> tuple[str, str]:
     return doc, yaml.safe_dump(reg, allow_unicode=True, sort_keys=False, width=110)
 
 
+def check() -> int:
+    """Render every report source in memory and compare it with the committed reference submission."""
+    sources = sorted((ROOT / "spec").glob("*/reports/*.yaml"))
+    stale = []
+    for path in sources:
+        src = yaml.safe_load(path.read_text(encoding="utf-8"))
+        out = ROOT / "cases" / src["case"] / "example_submission"
+        for name, text in zip(("report/index.html", "references.yaml"), render(src)):
+            target = out / name
+            if not target.is_file() or target.read_text(encoding="utf-8") != text:
+                stale.append(f"{target.relative_to(ROOT)} (from {path.relative_to(ROOT)})")
+    for line in stale:
+        print("out of date:", line)
+    print(f"report sources: {len(sources)}, out of date: {len(stale)}")
+    return 1 if stale else 0
+
+
 def main() -> int:
+    if sys.argv[1:] == ["--check"]:
+        return check()
     if len(sys.argv) != 3:
         print(__doc__)
         return 2

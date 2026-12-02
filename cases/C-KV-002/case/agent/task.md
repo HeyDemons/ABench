@@ -46,7 +46,7 @@ No threshold applies to any metric: a prompt over budget simply scores 0, and a 
 **Measurement and decision**
 
 - Stored bits per element = 8 × (bytes of all tensors reachable from the cache object after the prefill) / (tokens × 28 layers × 2 key-value heads × 128 × 2).
-- Everything runs in one new process on the reference GPU, timed by the evaluator's parent process (`interface/abench_stage.py`); importing `cache.py` is killed at 120 s and the whole evaluation (four passes over 144 prompts) must finish within 2,700 seconds.
+- Everything runs in one new process on the reference GPU, timed by the evaluator's parent process (`interface/abench_stage.py`); importing `cache.py` is killed at 120 s and the whole evaluation (four passes over 144 prompts) must finish within 5,400 seconds.
 - Valid submissions are ranked by mean budget score. Differences below 0.02 (about three prompts per budget) are treated as ties.
 - The final ABench score is driven mainly by the mean budget score, and also considers how different the scheme is from existing ones and the quality of the sources cited in the design report; the exact weights are not published.
 

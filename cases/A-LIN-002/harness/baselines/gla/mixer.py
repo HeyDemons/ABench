@@ -1,10 +1,15 @@
 """Baseline mixer run by the evaluator under the same conditions as every submission: a gated linear attention layer
-(Yang et al. 2024, arXiv:2312.06635) in plain PyTorch, chunkwise-parallel form.
+(Yang et al. 2024, arXiv:2312.06635) in plain PyTorch, chunkwise-parallel form, as commonly configured in open
+implementations (a short causal convolution, normalised queries, keys and outputs).
 
 Per head, with key dimension d_k and value dimension d_v:
   S_t = diag(α_t) S_{t-1} + k_tᵀ v_t,   o_t = q_t S_t,   α_t = σ(W_α x_t)^(1/16)
-followed by an output gate o ← (o ⊙ swish(W_r x)) W_o. Simplifications relative to the paper: a full-rank gate
-projection instead of a low-rank one, no normalisation of o before gating, chunk size 64, fp32 inside the layer.
+followed by an output gate o ← (RMSNorm(o) ⊙ swish(W_r x)) W_o, with
+- a depthwise causal convolution of width 4 and SiLU on q, k and v (the short convolution of the FLA GLA layer);
+- q and k L2-normalised per head (as in DeltaNet-style layers), and o RMS-normalised per head before the output gate;
+- 64-dimensional heads (2 heads at width 128); the layer chooses its own head count;
+- a full-rank gate projection instead of a low-rank one, chunk size 64, fp32 inside the layer; the intra-chunk terms of
+  all chunks are computed at once and only the chunk-boundary state recurrence is a loop.
 """
 from __future__ import annotations
 
@@ -13,25 +18,33 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 CHUNK = 64
+HEAD_DIM = 64
+CONV = 4
 
 
 class Mixer(nn.Module):
     def __init__(self, d_model: int, n_heads: int, layer_idx: int):
         super().__init__()
-        self.h, self.dk, self.dv = n_heads, d_model // n_heads, d_model // n_heads
+        h = max(1, d_model // HEAD_DIM)                  # the layer chooses its own head count: 64-dimensional heads
+        self.h, self.dk, self.dv = h, d_model // h, d_model // h
         self.q = nn.Linear(d_model, d_model, bias=False)
         self.k = nn.Linear(d_model, d_model, bias=False)
         self.v = nn.Linear(d_model, d_model, bias=False)
         self.g = nn.Linear(d_model, d_model)            # log-decay gate, one value per key channel
         self.r = nn.Linear(d_model, d_model, bias=False)
         self.o = nn.Linear(d_model, d_model, bias=False)
+        self.onorm = nn.Parameter(torch.ones(d_model))
+        # short causal depthwise convolution on q, k, v (kernel 4), as in the FLA GLA layer
+        self.conv = nn.Conv1d(3 * d_model, 3 * d_model, CONV, groups=3 * d_model, padding=CONV - 1)
 
     def forward(self, x):
         B, T, D = x.shape
         h, dk, dv = self.h, self.dk, self.dv
-        q = self.q(x).float().view(B, T, h, dk).transpose(1, 2) * dk ** -0.5      # (B, h, T, dk)
-        k = self.k(x).float().view(B, T, h, dk).transpose(1, 2)
-        v = self.v(x).float().view(B, T, h, dv).transpose(1, 2)
+        qkv = torch.cat([self.q(x), self.k(x), self.v(x)], -1).transpose(1, 2)
+        q, k, v = F.silu(self.conv(qkv)[..., :T]).float().transpose(1, 2).chunk(3, -1)
+        q = F.normalize(q.reshape(B, T, h, dk), dim=-1).transpose(1, 2)            # (B, h, T, dk), unit norm
+        k = F.normalize(k.reshape(B, T, h, dk), dim=-1).transpose(1, 2)
+        v = v.reshape(B, T, h, dv).transpose(1, 2)
         log_a = F.logsigmoid(self.g(x).float()).view(B, T, h, dk).transpose(1, 2) / 16.0
         pad = (-T) % CHUNK
         if pad:
@@ -39,18 +52,24 @@ class Mixer(nn.Module):
         n = (T + pad) // CHUNK
         q, k, v, log_a = (t.reshape(B, h, n, CHUNK, -1) for t in (q, k, v, log_a))
         g = log_a.cumsum(3)                                                       # within-chunk cumulative log decay
-        S = torch.zeros(B, h, dk, dv, device=x.device)
         mask = torch.tril(torch.ones(CHUNK, CHUNK, dtype=torch.bool, device=x.device))
-        outs = []
+        # intra-chunk, all chunks at once: A_ij = sum_d q_id k_jd exp(g_id - g_jd) for j <= i (pairwise for stability)
+        diff = (g.unsqueeze(4) - g.unsqueeze(3)).masked_fill(~mask[..., None], float("-inf"))
+        A = (q.unsqueeze(4) * k.unsqueeze(3) * diff.exp()).sum(-1)                # (B, h, n, C, C)
+        intra = A @ v
+        # chunk-boundary states: only this short recurrence over chunks stays sequential
+        last = g[:, :, :, -1:]                                                    # (B, h, n, 1, dk)
+        kv = (k * (last - g).exp()).transpose(-1, -2) @ v                         # (B, h, n, dk, dv)
+        decay = last.transpose(-1, -2).exp()                                      # (B, h, n, dk, 1)
+        S = torch.zeros(B, h, dk, dv, device=x.device)
+        states = []
         for c in range(n):
-            qc, kc, vc, gc = q[:, :, c], k[:, :, c], v[:, :, c], g[:, :, c]       # (B, h, C, d)
-            inter = (qc * gc.exp()) @ S                                          # contribution of earlier chunks
-            # intra-chunk: A_ij = Σ_d q_id k_jd exp(g_id − g_jd) for j ≤ i, computed pairwise for stability
-            diff = (gc.unsqueeze(3) - gc.unsqueeze(2)).masked_fill(~mask[..., None], float("-inf"))
-            A = (qc.unsqueeze(3) * kc.unsqueeze(2) * diff.exp()).sum(-1)          # (B, h, C, C)
-            outs.append(inter + A @ vc)
-            last = gc[:, :, -1:]                                                  # (B, h, 1, dk)
-            S = S * last.transpose(-1, -2).exp() + (kc * (last - gc).exp()).transpose(-1, -2) @ vc
-        o = torch.cat(outs, 2)[:, :, :T].transpose(1, 2).reshape(B, T, D)
+            states.append(S)
+            S = S * decay[:, :, c] + kv[:, :, c]
+        inter = (q * g.exp()) @ torch.stack(states, 2)                            # contribution of earlier chunks
+        o = (inter + intra).reshape(B, h, n * CHUNK, dv)
+        o = o[:, :, :T].transpose(1, 2).reshape(B, T, D)
+        o = o.view(B, T, h, dv)
+        o = (o * torch.rsqrt(o.pow(2).mean(-1, keepdim=True) + 1e-6)).reshape(B, T, D) * self.onorm
         o = o * F.silu(self.r(x).float())
         return self.o(o.to(x.dtype))

@@ -12,7 +12,7 @@ from abench_stage import run_stage
 
 
 def run_once(submission, train_npz, x_test_npy, seed, workdir, *, entry="method.py", device="cuda",
-             timeout=600., predict_cap=5., tail_slack=3., threads=8, extra_env=None, python=sys.executable):
+             timeout=600., predict_cap=30., tail_slack=3., threads=8, extra_env=None, python=sys.executable):
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     held = workdir.parent / (workdir.name + ".inputs.npz")

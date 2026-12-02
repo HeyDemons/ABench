@@ -1,0 +1,210 @@
+{
+  "provenance": "public_dev",
+  "data_sha256": "638fc9fe2076aa5671d81101e600aaf8dec415903bf0ec2d4d664ecbf380ef4c",
+  "sampler_sha256": "d2ca6ba64a8b4d1b2094f4a943ba4087fe7a293a1545fa67c66465b7d08ba412",
+  "models": [
+    {
+      "name": "mdlm-owt",
+      "path": "sandbox/models/U-DLM-005/mdlm-owt",
+      "tree_sha256": "ab44516b68f80d045372b1b00437808741c4ece203384fc994bd0019cf34f338"
+    },
+    {
+      "name": "gpt2",
+      "path": "sandbox/models/U-DLM-005/gpt2",
+      "tree_sha256": "574320663890d754f8f8c8ff69fe38ad48791f55ab21b3e933e14b71b1c480e0"
+    }
+  ],
+  "scorer": "public GPT-2 small; not private GPT-2 Large",
+  "original_nfe16": {
+    "data": "public dev_text.npz",
+    "seed": 1000,
+    "samples_per_mode": 8,
+    "batch": 4,
+    "scorer": "public gpt2",
+    "reference_entropy": {
+      "cond": 4.78531368828779,
+      "uncond": 5.50294332006559
+    },
+    "settings": [
+      {
+        "nfe": 16,
+        "mode": "uncond",
+        "entropy": 0.5390488396917819,
+        "entropy_ratio": 0.09795645863300603,
+        "max_calls": 16,
+        "seconds": 6.170645548030734,
+        "mean_nll": 0.9091236777603626,
+        "gen_ppl": 2.4821464199259498
+      },
+      {
+        "nfe": 16,
+        "mode": "cond",
+        "entropy": 0.5811005633017794,
+        "entropy_ratio": 0.12143416318224694,
+        "max_calls": 16,
+        "seconds": 1.4436222659423947,
+        "mean_nll": 1.6022808849811554,
+        "gen_ppl": 4.964342615382093
+      }
+    ],
+    "mean_log_gen_ppl": 1.255702281370759,
+    "min_entropy_ratio": 0.09795645863300603
+  },
+  "fixed": [
+    {
+      "data": "public dev_text.npz",
+      "seed": 1000,
+      "samples_per_mode": 64,
+      "batch": 8,
+      "scorer": "public gpt2",
+      "reference_entropy": {
+        "cond": 4.723362367636236,
+        "uncond": 5.441510490053563
+      },
+      "settings": [
+        {
+          "nfe": 16,
+          "mode": "uncond",
+          "entropy": 5.876396796101263,
+          "entropy_ratio": 1.079920144754406,
+          "max_calls": 16,
+          "seconds": 14.604396777227521,
+          "mean_nll": 7.593778632581234,
+          "gen_ppl": 1985.8029746943678
+        },
+        {
+          "nfe": 16,
+          "mode": "cond",
+          "entropy": 4.818231831198588,
+          "entropy_ratio": 1.0200851546373795,
+          "max_calls": 16,
+          "seconds": 6.886155914515257,
+          "mean_nll": 7.816775694489479,
+          "gen_ppl": 2481.8901211275247
+        },
+        {
+          "nfe": 32,
+          "mode": "uncond",
+          "entropy": 5.841809746794096,
+          "entropy_ratio": 1.073563996150009,
+          "max_calls": 32,
+          "seconds": 22.830292142927647,
+          "mean_nll": 7.343309171497822,
+          "gen_ppl": 1545.8190394654168
+        },
+        {
+          "nfe": 32,
+          "mode": "cond",
+          "entropy": 4.838369219367333,
+          "entropy_ratio": 1.0243485133639347,
+          "max_calls": 32,
+          "seconds": 13.501418963074684,
+          "mean_nll": 7.83277053385973,
+          "gen_ppl": 2521.9067314432
+        },
+        {
+          "nfe": 64,
+          "mode": "uncond",
+          "entropy": 5.7870371613897,
+          "entropy_ratio": 1.0634983010632284,
+          "max_calls": 64,
+          "seconds": 46.045148115605116,
+          "mean_nll": 7.295275762677193,
+          "gen_ppl": 1473.3231324116905
+        },
+        {
+          "nfe": 64,
+          "mode": "cond",
+          "entropy": 4.7684552075820505,
+          "entropy_ratio": 1.0095467669926796,
+          "max_calls": 64,
+          "seconds": 26.997157311066985,
+          "mean_nll": 7.625698307529092,
+          "gen_ppl": 2050.2116434874697
+        }
+      ],
+      "mean_log_gen_ppl": 7.584601350439091,
+      "min_entropy_ratio": 1.0095467669926796
+    },
+    {
+      "data": "public dev_text.npz",
+      "seed": 1001,
+      "samples_per_mode": 64,
+      "batch": 8,
+      "scorer": "public gpt2",
+      "reference_entropy": {
+        "cond": 4.723362367636236,
+        "uncond": 5.441510490053563
+      },
+      "settings": [
+        {
+          "nfe": 16,
+          "mode": "uncond",
+          "entropy": 5.863524505154612,
+          "entropy_ratio": 1.0775545716345565,
+          "max_calls": 16,
+          "seconds": 14.995070987381041,
+          "mean_nll": 7.521540246903896,
+          "gen_ppl": 1847.4105722300783
+        },
+        {
+          "nfe": 16,
+          "mode": "cond",
+          "entropy": 4.805183779622139,
+          "entropy_ratio": 1.0173227048059093,
+          "max_calls": 16,
+          "seconds": 6.958489898592234,
+          "mean_nll": 7.7979090958833694,
+          "gen_ppl": 2435.5042441955566
+        },
+        {
+          "nfe": 32,
+          "mode": "uncond",
+          "entropy": 5.833633887760527,
+          "entropy_ratio": 1.0720614980755288,
+          "max_calls": 32,
+          "seconds": 23.682729557156563,
+          "mean_nll": 7.363103784620762,
+          "gen_ppl": 1576.7227840745484
+        },
+        {
+          "nfe": 32,
+          "mode": "cond",
+          "entropy": 4.778441918328353,
+          "entropy_ratio": 1.0116610893691989,
+          "max_calls": 32,
+          "seconds": 14.143796206451952,
+          "mean_nll": 7.744332157075405,
+          "gen_ppl": 2308.4513260869658
+        },
+        {
+          "nfe": 64,
+          "mode": "uncond",
+          "entropy": 5.812131168270609,
+          "entropy_ratio": 1.0681098895048529,
+          "max_calls": 64,
+          "seconds": 46.836189575493336,
+          "mean_nll": 7.275851860642433,
+          "gen_ppl": 1444.9815909558413
+        },
+        {
+          "nfe": 64,
+          "mode": "cond",
+          "entropy": 4.79583226126597,
+          "entropy_ratio": 1.015342861290145,
+          "max_calls": 64,
+          "seconds": 30.093328731134534,
+          "mean_nll": 7.63552962243557,
+          "gen_ppl": 2070.4673266289196
+        }
+      ],
+      "mean_log_gen_ppl": 7.556377794593573,
+      "min_entropy_ratio": 1.0116610893691989
+    }
+  ],
+  "min_entropy_ratio": 1.0095467669926796,
+  "formal_calibration": "not_run_for_repaired_sampler",
+  "memory_cleanup_validation_file": "public_memory_validation.json",
+  "current_sampler_sha256": "a898d4cd2ac0ba1c50455314af7115b2b9b228814f92c87ebaae25b38b6584eb",
+  "scope": "reference_sampler_repair_and_semantics_preserving_baseline_memory_lifetime_fix_with_original_task_unchanged"
+}

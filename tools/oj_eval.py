@@ -12,7 +12,6 @@ import re
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -20,39 +19,45 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import hidden_store  # noqa: E402
 from file_hashes import sha256_file, tree_hash  # noqa: E402
-from validate_submission import validate_submission_dir  # noqa: E402
+from validate_submission import report_heading_warnings, validate_submission_dir  # noqa: E402
 
 JUDGE_VERSION = "abench-oj-judge-v2.1"
 
 
 def _dependency_attestation(image: str | None = None, locked: bool = False, lock: str | None = None) -> dict[str, Any]:
-    """A locked image (published digest, or a host-local image ID lock) and the host tools tree are both required
-    for scoreability."""
+    """A locked image (published digest, or a host-local image ID lock) is required for scoreability. The host tools
+    tree is recorded; ABENCH_JUDGE_TOOLS_SHA256, when set, pins it and a different tree is not scoreable (unset, the
+    running tree is accepted: user, 2026-11-04). The lock is required in strict mode (ABENCH_STRICT=1) only; in
+    development mode an unlocked image is recorded (image_locked) and warned about."""
+    from strictness import policy_name, strict, warn
     expected = os.environ.get("ABENCH_JUDGE_TOOLS_SHA256", "").lower()
     actual = tree_hash(TOOLS)
-    tools_attested = bool(expected) and expected == actual
+    tools_attested = not expected or expected == actual
+    if image and not locked and not strict():
+        warn(f"judge image {image} is not locked; scored under the development lock policy")
     return {"source": "container_image" if image else "interpreter_default", "image": image, "paths": [],
-            "trusted": bool(image and locked and tools_attested), "image_locked": bool(locked),
-            "image_lock": lock if locked else None,
+            "trusted": bool(image and (locked or not strict()) and tools_attested), "image_locked": bool(locked),
+            "image_lock": lock if locked else None, "lock_policy": policy_name(),
             "tools_sha256": actual, "tools_sha256_expected": expected or None, "tools_attested": tools_attested}
 
 
-def _environment_check(case: str, image: str | None = None, locked: bool = False) -> dict[str, Any]:
+def _environment_check(case: str, image: str | None = None, locked: bool = False,
+                       oj: dict[str, Any] | None = None) -> dict[str, Any]:
     from images import env_lock_path
-    oj = load_oj(case)
+    from strictness import strict
+    oj = load_oj(case) if oj is None else oj
     environment = oj.get("environment") or {}
     profile = environment.get("profile") or oj.get("profile")
     lock = env_lock_path(profile, environment.get("version"))
-    matches = bool(image and locked and lock.is_file())
+    matches = bool(image and ((locked and lock.is_file()) or not strict()))
     reason = None if matches else 'judge image digest or profile environment lock not verified'
-    return {'profile':profile,'image':image,'lock':str(lock.relative_to(ROOT)),
+    return {'profile':profile,'image':image,'lock':str(lock.relative_to(ROOT)),'image_locked':bool(locked),
             'matches':matches,'differences':[] if matches else [reason],
             **({'reason':reason} if reason else {})}
 
@@ -63,10 +68,12 @@ def sha256_bytes(b: bytes) -> str:
 
 
 def load_oj(case: str) -> dict[str, Any]:
+    """The effective contract: case/oj.yaml with the case's frozen data lock overlaid (catalog.effective_oj)."""
+    from catalog import effective_oj
     p = ROOT / "cases" / case / "case" / "oj.yaml"
     if not p.is_file():
         raise SystemExit(f"{case}: case/oj.yaml not found")
-    return yaml.safe_load(p.read_text(encoding="utf-8"))
+    return effective_oj(case, ROOT)
 
 
 def _verify_public(case: str, oj: dict[str, Any]) -> Path | None:
@@ -128,12 +135,23 @@ def _primary_ci(metrics, res: dict, reference: dict, params: dict) -> dict | Non
         return None
 
 
-def evaluate_harness(case: str, submission: Path, key_file: Path, oj: dict[str, Any], rec: dict[str, Any]) -> dict[str, Any]:
+def _keep_outputs(outputs: list, tag: str, seed_index: int, seed: int, res: dict) -> None:
+    """Summarize one seed run's stage outputs into the caller's list; a failure here never changes judging."""
+    try:
+        from judge_log import outputs_entry
+        outputs.append(outputs_entry(tag, seed_index, seed, res))
+    except Exception as error:
+        outputs.append({"tag": tag, "seed_index": seed_index, "seed": seed, "status": res.get("status"),
+                        "error": f"{type(error).__name__}: {error}"[:500]})
+
+
+def evaluate_harness(case: str, submission: Path, key_file: Path, oj: dict[str, Any], rec: dict[str, Any], *,
+                     outputs: list | None = None) -> dict[str, Any]:
     tmp = Path(tempfile.mkdtemp(prefix="abench-judge-"))
     os.chmod(tmp, 0o700)
     launcher = rec.get("_launcher")
     try:
-        return _evaluate_harness(case, submission, key_file, oj, rec, tmp)
+        return _evaluate_harness(case, submission, key_file, oj, rec, tmp, outputs)
     finally:
         if launcher is not None:
             launcher.close_inputs()                     # the read-only inputs shared by this evaluation's stages
@@ -141,12 +159,14 @@ def evaluate_harness(case: str, submission: Path, key_file: Path, oj: dict[str, 
 
 
 def _evaluate_harness(case: str, submission: Path, key_file: Path, oj: dict[str, Any], rec: dict[str, Any],
-                      tmp: Path) -> dict[str, Any]:
+                      tmp: Path, outputs: list | None = None) -> dict[str, Any]:
     """harness: run the case pipeline (harness/stages.py) through the shared stage runner, once per hidden seed.
 
     The held-out inputs are copied into a run directory only after the timed phase has ended; labels and reference
     values stay in this process and are scored by the case's harness/metrics.py. If the case declares a baseline
     submission, it is run first under identical conditions and relative metrics are added.
+    outputs: if given, a summary of what the stages of each seed run returned (judge_log.outputs_entry, values of
+    small arrays included) is appended to it as soon as the run ends, whatever its status; never the labels.
     """
     j = oj["judge"]
     launcher = rec.pop("_launcher", None)
@@ -182,6 +202,8 @@ def _evaluate_harness(case: str, submission: Path, key_file: Path, oj: dict[str,
     if missing:
         raise SystemExit(f"hidden split lacks input keys {missing}")
     reference = dict(hidden)                                     # stays in this process only
+    from prepare.data_identity import data_identity
+    rec['data_identity'] = data_identity(case, oj['data'])
     make_inputs = getattr(stages, "held_out_inputs", None)     # optional: build model inputs in this process
     held_inputs = make_inputs(hidden) if make_inputs else {k: hidden[k] for k in in_keys}
     pre_keys = list(getattr(stages, "HELD_OUT_PRE_KEYS", []))      # inputs a stage gets before its timed phase
@@ -210,6 +232,8 @@ def _evaluate_harness(case: str, submission: Path, key_file: Path, oj: dict[str,
                                             device=device, extra_env=extra_env,
                                             held_pre=pre if pre_inputs else None, judge_models=judge_models,
                                             launcher=launcher)
+            if outputs is not None:
+                _keep_outputs(outputs, tag, i, int(seed), res)
             row = {"seed_index": i, "status": res["status"], "seconds": res["seconds"],
                    "stages": [{k: v for k, v in s.items() if k not in ("meta",)} | {"meta": s.get("meta")}
                               for s in res["stages"]]}
@@ -253,7 +277,7 @@ def _evaluate_harness(case: str, submission: Path, key_file: Path, oj: dict[str,
         rec["n_hidden"] = ({name: int((hidden["src"] == val).sum())
                             for name, val in j.get("subsets", {"cifar10": 0, "cifar10_1": 1}).items()}
                            if case == "IC-SPD-001" else
-                           {k: int(len(v)) for k, v in hidden.items() if hasattr(v, "__len__")})
+                           {k: int(len(v)) for k, v in hidden.items() if np.ndim(v)})   # scalars have no length
         if bad:
             rec.update(verdict=bad, metrics=None)
             return rec
@@ -277,8 +301,13 @@ def _evaluate_harness(case: str, submission: Path, key_file: Path, oj: dict[str,
 
 def evaluate(case: str, submission: Path, key_file: Path | None, run_mode: str = "benchmark",
              backend: str | None = None, gpus: str | None = None, image: str | None = None,
-             run_id: str | None = None) -> dict[str, Any]:
-    oj = load_oj(case)
+             run_id: str | None = None, *, oj: dict[str, Any] | None = None,
+             owner: str | None = None, outputs: list | None = None) -> dict[str, Any]:
+    """owner: the run's owner label (agent_run.json sandbox.run_label), put on the judge containers as
+    abench.judge_owner with the case, so that a judge that dies while judging can be reaped (agents.recovery).
+    outputs: a list the stage outputs of every seed run are summarized into (judge_log.JudgeAttempt.outputs); it is
+    filled even when judging then fails, and nothing about the evaluation depends on it."""
+    oj = load_oj(case) if oj is None else oj
     j = oj.get("judge", {})
     backend = backend or os.environ.get("ABENCH_JUDGE_BACKEND", "host")
     launcher = None
@@ -286,7 +315,7 @@ def evaluate(case: str, submission: Path, key_file: Path | None, run_mode: str =
     lock = None
     if backend == "docker" and run_mode != "smoke":
         from judge_container import DockerStageLauncher
-        launcher = DockerStageLauncher.for_case(oj, gpus=gpus, image=image, run_id=run_id)
+        launcher = DockerStageLauncher.for_case(oj, gpus=gpus, image=image, run_id=run_id, owner=owner, case=case)
         image, locked, lock = launcher.image, launcher.locked, getattr(launcher, "lock", None)
     elif backend not in ("host","docker"):
         raise SystemExit(f"unsupported judge backend {backend!r}")
@@ -301,18 +330,19 @@ def evaluate(case: str, submission: Path, key_file: Path | None, run_mode: str =
                            "evaluated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     if run_mode == "benchmark" and not dependency.get("trusted"):
         rec["scorable"] = False
-        rec["scoreability_reason"] = ("judge requires a locked image and matching ABENCH_JUDGE_TOOLS_SHA256"
+        rec["scoreability_reason"] = ("judge requires a locked image (and ABENCH_JUDGE_TOOLS_SHA256, if set, to match)"
                                       if launcher else "host judge is a non-scoring calibration transport")
     if run_mode == "benchmark":
-        rec["environment"] = _environment_check(case, image, locked) if launcher else _environment_check(case)
+        rec["environment"] = _environment_check(case, image, locked, oj) if launcher else _environment_check(case, oj=oj)
         if not rec["environment"].get("matches"):
             rec["scorable"] = False
             why = rec["environment"].get("reason") or "judge environment differs from the profile lock"
             rec["scoreability_reason"] = "; ".join(x for x in (rec.get("scoreability_reason"), why) if x)
-    if (oj.get('resources') or {}).get('leaderboard') == 'none':
-        rec['scorable'] = False
-        rec['scoreability_reason'] = '; '.join(filter(None,[rec.get('scoreability_reason'),'pipeline calibration case']))
-    errors = validate_submission_dir(submission, case)
+    warnings = []
+    errors = validate_submission_dir(submission, case, warnings)
+    warnings += report_heading_warnings(submission)
+    if warnings:
+        rec["warnings"] = warnings
     if errors:
         rec.update(verdict="submission_invalid", errors=errors, metrics=None)
         return rec
@@ -342,13 +372,12 @@ def evaluate(case: str, submission: Path, key_file: Path | None, run_mode: str =
                        note="this case's data has not been frozen by the operator yet (judge.activation: awaiting_data); "
                             "only the format check was done")
             return rec
-        # real data frozen but the case is not activated yet: a calibration run, never scorable
-        rec["scorable"] = False
-        rec["calibration"] = True
-        rec["scoreability_reason"] = "calibration run: case not activated yet (judge.activation: awaiting_data)"
+        # Real frozen data is judged normally: calibration is the author's check of a case, not a precondition.
         if synthetic_ok:
+            rec["scorable"] = False
             rec["synthetic_data"] = True
             rec["scoreability_reason"] = "plumbing run on SYNTHETIC data (ABENCH_ALLOW_SYNTHETIC=1); metrics are meaningless"
+    rec["reference_calibrated"] = j.get("activation") != "awaiting_data"   # recorded; does not affect scoring
     # submission code runs from here on: decide where it runs before anything is decrypted
     rec["judge_isolation"] = "container" if launcher else "host_soft"
     if launcher:
@@ -385,7 +414,7 @@ def evaluate(case: str, submission: Path, key_file: Path | None, run_mode: str =
     if j["kind"] == "harness":
         if key_file is None:
             raise SystemExit("--hidden-key-file is required to evaluate on the hidden split")
-        return evaluate_harness(case, submission, key_file, oj, rec)
+        return evaluate_harness(case, submission, key_file, oj, rec, outputs=outputs)
     raise SystemExit(f"unsupported judge kind {j['kind']!r}; regenerate it as kind: harness")
 
 

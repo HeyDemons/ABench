@@ -9,6 +9,22 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# ABENCH_ALLOW_PROVIDER_TOOLS=1 turns on the provider-side tools every launch otherwise disables (Agent.disabled_tools),
+# for a separate run series that measures agents with them. Read on the host only, when a run or a job starts; the run
+# record (harness_restrictions.provider_tools) carries the choice from then on, and the runs are filed apart
+# (<model>+provider-tools, agents.models.label).
+PROVIDER_TOOLS_ENV = 'ABENCH_ALLOW_PROVIDER_TOOLS'
+
+
+def provider_tools_allowed(environ=None) -> bool:
+    import os
+    value = (os.environ if environ is None else environ).get(PROVIDER_TOOLS_ENV, '')
+    if value in ('', '0'):
+        return False
+    if value == '1':
+        return True
+    raise ValueError(f'{PROVIDER_TOOLS_ENV} must be 1 (provider-side tools on) or 0/unset (off), not {value!r}')
+
 
 @lru_cache(maxsize=None)
 def pinned(name: str) -> dict:
@@ -35,17 +51,33 @@ class Agent:
     extra_files: tuple[str, ...] = ()
     # model configuration parameters this harness can apply; anything else is refused, never ignored
     parameters: tuple[str, ...] = ()
+    # endpoint compatibility switches (models.yaml compat, agents.models.COMPAT) this harness can apply; likewise
+    compat: tuple[str, ...] = ()
     # Built-in tools that would run at the model provider (web search, provider-side fetch) and so bypass the
-    # logged egress proxy and each case's blocklist; every launch turns them off. Local fetch tools stay.
+    # logged egress proxy and each case's blocklist; every launch turns them off unless the run allows them
+    # (blocked_tools). Local fetch tools stay.
     disabled_tools: tuple[str, ...] = ()
     # Reasoning effort values the CLI accepts (None: not validated here); effort_values() narrows them per model.
     efforts: tuple[str, ...] | None = None
     # HOME-relative directories holding the CLI's own session transcripts, kept as raw evidence after a run.
     session_logs: tuple[str, ...] = ()
+    # HOME-relative credential files and directories that are never collected among the session logs.
+    private_files: tuple[str, ...] = ()
+    # Seconds the authentication preflight may take (a CLI preflight that retries provider errors itself needs more).
+    preflight_timeout = 60
     # An offline CLI identity probe, independent of model credentials and configuration.
     cli_version_argv: tuple[str, ...] = ()
     cli_version_prefix = ""
     cli_version_suffix = ""
+
+    def provider_tools_on(self, args) -> bool:
+        """Whether this run turns the provider-side tools on: the runner sets args.provider_tools from
+        ABENCH_ALLOW_PROVIDER_TOOLS when the run starts (absent: off, as before)."""
+        return bool(self.disabled_tools) and getattr(args, 'provider_tools', 'off') == 'on'
+
+    def blocked_tools(self, args) -> tuple[str, ...]:
+        """The provider-side tools this launch disables: all of disabled_tools, or none when the run allows them."""
+        return () if self.provider_tools_on(args) else tuple(self.disabled_tools)
 
     @property
     def requested_cli_version(self) -> str | None:
@@ -103,19 +135,29 @@ class Agent:
                              + (f'choose one of {", ".join(allowed)}' if allowed else 'this model takes no effort setting'))
 
     def options(self, endpoint) -> dict:
-        """The endpoint's parameters, after refusing any this harness cannot apply (unknown names, effort values)."""
+        """The endpoint's parameters, after refusing any this harness cannot apply (unknown names, effort values)
+        and any compatibility switch it cannot apply (compat_options)."""
         options = dict((endpoint or {}).get('parameters') or {})
         unsupported = sorted(set(options) - set(self.parameters))
         if unsupported:
             raise ValueError(f'{self.name} does not support model parameters: {unsupported}')
         self.check_effort(endpoint, options.get('effort'))
+        self.compat_options(endpoint)
         return options
+
+    def compat_options(self, endpoint) -> dict:
+        """The endpoint's compatibility switches, after refusing any this harness cannot apply to it."""
+        compat = dict((endpoint or {}).get('compat') or {})
+        unsupported = sorted(set(compat) - set(self.compat))
+        if unsupported:
+            raise ValueError(f'{self.name} cannot apply model compat options: {unsupported}')
+        return compat
 
     def capabilities(self) -> dict[str, Any]:
         """What this harness supports and how it is restricted, in one record (see `./abench harnesses`)."""
         return {'harness': self.name, 'image_version': self.version, 'cli_version': self.requested_cli_version,
                 'needs_network': self.needs_network, 'protocols': list(self.protocols),
-                'default_model': self.default_model, 'parameters': list(self.parameters),
+                'default_model': self.default_model, 'parameters': list(self.parameters), 'compat': list(self.compat),
                 'efforts': None if self.efforts is None else list(self.efforts),
                 'credential_variables': list(self.credential_env({})),
                 'own_proxy_variables': sorted(self.proxy_env('PROXY')),

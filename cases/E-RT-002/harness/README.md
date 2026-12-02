@@ -14,7 +14,7 @@ One stage, "rollout" (no pretrained models):
   finish  for each injected latency of DELAYS control steps and each held-out initial state, one episode of
           libero_eval.run_async (the planner sees observations, the controller executes actions; they communicate only
           through requests and chunks); per episode: success, steps, plans, planning time, effective delay; and the
-          numbers stored in checkpoint/                                                                (≤ 5,400 s)
+          numbers stored in checkpoint/                                                               (≤ 10,800 s)
 ```
 
 ## Files

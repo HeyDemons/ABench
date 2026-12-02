@@ -108,15 +108,22 @@ class VolumeCache:
         return self._volume(digest, size, image, [(source, '/cache')], started, memo_hit, unchanged)
 
     def files(self, sources, image):
-        """Cache the public-file allowlist, with its original basenames, without making a temporary data copy."""
+        """Cache the public-file allowlist under the names the agent view gives them (agents/workspace.py:
+        public_view_name, the basename or the path below the case's public_dir), without a temporary data copy.
+        Every directory on such a path is part of the identity (mode 0755), in the order the verifier walks the
+        volume; an allowlist of plain basenames has the same identity as before subdirectories were allowed."""
+        import shutil
+        import tempfile
         started = time.monotonic()
-        entries, uploads, names, stamps = [], [], set(), []
-        for item in sorted(sources, key=lambda item: item['name']):
+        entries, uploads, names, stamps, directories = [], [], set(), [], set()
+        for item in sorted(sources, key=lambda item: PurePosixPath(item['name']).parts):
             name, source = item['name'], Path(item['source']).absolute()
             relative = PurePosixPath(name)
-            if not relative.parts or relative.name != name or name in ('.', '..') or name in names or source.name != name:
+            if (not relative.parts or relative.is_absolute() or any(part in ('', '.', '..') for part in relative.parts)
+                    or '\\' in name or name in names or source.name != relative.name):
                 raise ValueError(f'invalid or duplicate public cache filename: {name}')
             names.add(name)
+            directories.update(parent.as_posix() for parent in relative.parents if parent.parts)
             before = file_stamp(source)
             key = ('file', str(source))
             previous = self.sources.get(key)
@@ -131,15 +138,30 @@ class VolumeCache:
                 raise DockerError(f'public cache source changed after validation: {name}')
             self.sources[key] = (before, actual)
             entries.append([name, 'file', before[3], actual, before[2] & 0o777])
-            uploads.append((source, '/cache'))
+            uploads.append((source, PurePosixPath('/cache', *relative.parts[:-1]).as_posix()))
             stamps.append((source, before))
+        size = sum(entry[2] for entry in entries)
+        skeleton = None
+        if directories:
+            # The directories go up first, as one tree with fixed modes, so that each file lands in its own.
+            skeleton = Path(tempfile.mkdtemp(prefix='abench-cache-dirs-'))
+            for directory in sorted(directories):
+                (skeleton / directory).mkdir(parents=True, exist_ok=True)
+                (skeleton / directory).chmod(0o755)
+            uploads.insert(0, (skeleton, '/cache'))
+            entries += [[directory, 'dir', 0o755] for directory in directories]
+            entries.sort(key=lambda entry: PurePosixPath(entry[0]).parts)
         # Empty allowlists still produce an empty directory, preserving the existing data mount path.
         digest = _digest(entries)
         def unchanged():
             if any(file_stamp(source) != stamp for source, stamp in stamps):
                 raise DockerError('public cache sources changed while preparing the volume')
         unchanged()
-        return self._volume(digest, sum(entry[2] for entry in entries), image, uploads, started, False, unchanged)
+        try:
+            return self._volume(digest, size, image, uploads, started, False, unchanged)
+        finally:
+            if skeleton is not None:
+                shutil.rmtree(skeleton, ignore_errors=True)
 
     def _identity(self):
         d = self.docker

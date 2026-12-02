@@ -67,8 +67,12 @@ class BundleTest(unittest.TestCase):
         manifest = images.manifest()
         for name, spec in manifest['harnesses'].items():
             script = harness_bundles.script(name)
-            self.assertIn('cp /usr/local/bin/node "$P/bin/node"', script)
             self.assertIn('tar -ch --hard-dereference', script)      # links become regular files, never hard links
+            if spec.get('download'):                 # a prebuilt binary, no Node.js (tests/test_agy.py)
+                self.assertNotIn('node', script)
+                self.assertIn(spec['download']['sha256'], script)
+                continue
+            self.assertIn('cp /usr/local/bin/node "$P/bin/node"', script)
             if spec.get('source'):
                 self.assertIn(spec['source']['commit'], script)
                 self.assertIn(f'"$P/bin/{name}"', script)

@@ -101,8 +101,12 @@ def _time(run) -> float:
     return float(np.median(ts))
 
 
-def _peak(run) -> float:
+def _peak(run, inputs) -> float:
+    """Peak memory of one call beyond the inputs: gradients left by the timing runs are freed first, so the base
+    holds the inputs only and nothing in it is released during the measured call."""
     import torch
+    for t in inputs:
+        t.grad = None
     torch.cuda.synchronize()
     base = torch.cuda.memory_allocated()
     torch.cuda.reset_peak_memory_stats()
@@ -138,8 +142,8 @@ def _finish(ctx: Context, mod):
         torch.cuda.empty_cache()
         t_sub = _time(lambda: _fwd_bwd(sub, q, k, v, do, c)) if ok else float("nan")
         t_ref = _time(lambda: _fwd_bwd(_sdpa, q, k, v, do, c))
-        m_sub = _peak(lambda: _fwd_bwd(sub, q, k, v, do, c)) if ok else float("inf")
-        m_ref = _peak(lambda: _fwd_bwd(_sdpa, q, k, v, do, c))
+        m_sub = _peak(lambda: _fwd_bwd(sub, q, k, v, do, c), (q, k, v)) if ok else float("inf")
+        m_ref = _peak(lambda: _fwd_bwd(_sdpa, q, k, v, do, c), (q, k, v))
         rows.append(row + [t_sub, t_ref, m_sub, m_ref, float(ok)])
         del q, k, v, do
         torch.cuda.empty_cache()

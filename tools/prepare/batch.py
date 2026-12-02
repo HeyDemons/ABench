@@ -7,14 +7,17 @@
 Per case, in order, each step skipped when already done:
   download   every source of the case module's SOURCES with a URL into RAW_ROOT/<case>/: plain files, Hugging Face
              files (resolve URLs, and tree URLs file by file), GitHub blob links as raw files. Checksums given in
-             SOURCES (md5, sha256, git blob sha1, md5 of the first MiB, size) are checked; a URL that serves a web
-             page instead of a file is reported as a manual download.
-  freeze     tools/prepare/run.py with a fresh secret seed when the case has one (escrowed next to the key by
-             run.py). When the case module asks for a raw path that is missing, a downloaded file of the same name
+             SOURCES (md5, sha256, git blob sha1, md5 of the first MiB, size) are checked, and so are the byte count a
+             server announces (Content-Length) and the md5 Google Cloud Storage declares (x-goog-hash): a short
+             download fails the case and is resumed next time (Range). A URL that serves a web page instead of a file,
+             and a url that is not a single URL, are reported as manual downloads.
+  freeze     tools/prepare/run.py with the operator's escrowed or explicitly supplied generator seed. Import the
+             frozen data bundle to reproduce an existing release on a new host. When a raw path is missing, a file of the same name
              is linked there and the freeze is retried.
-  calibrate  ./abench calibrate with the reference submission (not again for an active case); GPU cases need --gpus.
-  activate   only after the calibration ends `evaluated`, and never while verify.csv says the case's baseline still
-             has to be tuned (baseline_tuned: pending).
+  calibrate  ./abench calibrate with the reference submission; reuse only a passing calibration for this run id.
+             GPU cases need --gpus.
+  activate   only after all reference/baseline seeds, finite metrics and hard gates pass,
+             and never while verify.csv says the baseline still has to be tuned (baseline_tuned: pending).
 Cases that need something only the operator can do are listed with the reason; the others continue.
 """
 from __future__ import annotations
@@ -24,7 +27,6 @@ import hashlib
 import json
 import os
 import re
-import secrets
 import shutil
 import subprocess
 import sys
@@ -42,12 +44,6 @@ STEPS = ("download", "freeze", "calibrate", "activate")
 HF_TREE = re.compile(r"^https://huggingface\.co/(datasets/)?([^/]+/[^/]+)/tree/([^/]+)/?$")
 MISSING = (re.compile(r"No such file or directory: '([^']+)'"), re.compile(r"raw file missing: (\S+)"),
            re.compile(r"source verification failed for (\[.*\])"))
-# IC-SPD-001 is prepared by its own script (tools/prepare_ic_spd.py), which checks these files itself.
-IC_SPD_SOURCES = [
-    {"name": "cifar-10-python.tar.gz", "url": "https://www.cs.toronto.edu/~kriz/cifar-10-python.tar.gz",
-     "md5": "c58f30108f718f92721af3b95e74349a"},
-    *({"name": f, "url": "https://github.com/modestyachts/CIFAR-10.1/raw/d9982abb0bfc4846b8d13a11e66b887d946205d0/"
-       f"datasets/{f}"} for f in ("cifar10.1_v6_data.npy", "cifar10.1_v6_labels.npy"))]
 
 
 class Manual(Exception):
@@ -60,7 +56,7 @@ def module_for(case: str):
 
 
 def sources(case: str) -> list[dict]:
-    return IC_SPD_SOURCES if case == "IC-SPD-001" else list(getattr(module_for(case), "SOURCES", []) or [])
+    return list(getattr(module_for(case), "SOURCES", []) or [])
 
 
 def downloads(source: dict) -> list[tuple[str, str]]:
@@ -99,17 +95,74 @@ def check(path: Path, source: dict, single: bool) -> None:
             raise ValueError(f"{path.name}: git blob sha1 mismatch")
 
 
+class IncompleteDownload(ValueError):
+    """The server sent another number of bytes than it announced, or bytes whose declared md5 differs: the file never
+    gets its final name, and the case fails its download step."""
+
+
+def _declared_md5(headers) -> str | None:
+    """The base64 md5 a Google Cloud Storage server declares for the whole object (x-goog-hash: crc32c=...,md5=...)."""
+    for value in headers.get_all("x-goog-hash") or []:
+        for item in value.split(","):
+            name, _, digest = item.strip().partition("=")
+            if name == "md5" and digest:
+                return digest
+    return None
+
+
 def fetch(url: str, dest: Path) -> None:
+    """Download url to dest through dest.part. A partial .part left by an interrupted download is resumed with a Range
+    request when the server honours it (206 from that offset), else downloaded again. When the server sends
+    Content-Length the received byte count must match it, and when it sends x-goog-hash md5 the whole file must match
+    that; otherwise IncompleteDownload, keeping a short .part for the next attempt (dropping one whose md5 differs)."""
+    import base64
+    import http.client
     headers = {"User-Agent": "abench-prepare"}
     if "huggingface.co" in url and os.environ.get("HF_TOKEN"):
         headers["Authorization"] = "Bearer " + os.environ["HF_TOKEN"]
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120) as r:
+    have = part.stat().st_size if part.is_file() else 0
+    if have:
+        headers["Range"] = f"bytes={have}-"
+    try:
+        response = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120)
+    except urllib.error.HTTPError as error:
+        if have and error.code == 416:                # nothing after the partial file's end: download it again
+            part.unlink()
+            return fetch(url, dest)
+        raise
+    with response as r:
         if "text/html" in (r.headers.get("Content-Type") or "") and dest.suffix not in (".html", ".htm"):
             raise Manual(f"{url} serves a web page, not the file; download {dest.name} by hand into {dest.parent}")
-        with open(part, "wb") as f:
-            shutil.copyfileobj(r, f, 1 << 20)
+        span = re.fullmatch(r"bytes (\d+)-\d+/(\d+|\*)", r.headers.get("Content-Range") or "")
+        resumed = bool(have and r.status == 206 and span and int(span.group(1)) == have)
+        if r.status == 206 and not resumed:           # a range this download did not ask for
+            part.unlink(missing_ok=True)
+            raise IncompleteDownload(f"{url}: the server answered with another byte range; downloaded again next time")
+        length = r.headers.get("Content-Length") or ""
+        if resumed and span.group(2) != "*":
+            expected = int(span.group(2))
+        else:
+            expected = (have if resumed else 0) + int(length) if length.isdigit() else None
+        md5 = _declared_md5(r.headers)
+        with open(part, "ab" if resumed else "wb") as f:
+            try:
+                shutil.copyfileobj(r, f, 1 << 20)
+            except http.client.IncompleteRead:
+                pass                                  # the byte count below reports it
+    size = part.stat().st_size
+    if expected is not None and size != expected:
+        raise IncompleteDownload(f"{url}: received {size} of {expected} bytes announced by the server; "
+                                 f"{part.name} is resumed next time")
+    if md5:
+        digest = hashlib.md5()
+        with open(part, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                digest.update(block)
+        if base64.b64encode(digest.digest()).decode() != md5:
+            part.unlink()
+            raise IncompleteDownload(f"{url}: md5 differs from the server's x-goog-hash; downloaded again next time")
     part.replace(dest)
 
 
@@ -117,9 +170,14 @@ def download(case: str, raw: Path) -> dict:
     """Fetch what is missing; returns counts. Files only the operator can fetch (web pages, repositories without a
     file list) are listed, not fatal: the freeze reports them if the case needs them."""
     from prepare.artifacts import cached_download, immutable_source
-    from prepare.sources import files as source_files
+    from prepare.sources import files as source_files, single_url
     done, fetched, manual = 0, 0, []
     for source in sources(case):
+        url = str(source.get('url') or '')
+        if url.startswith('http') and not single_url(url):
+            manual.append(f"{source.get('name')}: {url} is not a single URL; download it by hand"
+                          + (f" ({source['note']})" if source.get('note') else ''))
+            continue
         files = source_files(source)
         if HF_TREE.match(str(source.get("url") or "")) and not source.get("files"):
             manual.append(f"{source.get('name')}: no file list; download the repository snapshot {source['url']} by hand")
@@ -196,14 +254,15 @@ def freeze(case: str, raw: Path, key: Path, allow_unverified: bool, attempts: in
     from prepare.sources import resolve_paths
     resolve_paths(raw, sources(case))
     env = dict(os.environ)
-    if case == "IC-SPD-001":
-        command = [sys.executable, str(ROOT / "tools/prepare_ic_spd.py"), "--raw-dir", str(raw), "--key-file", str(key)]
-    else:
-        command = [sys.executable, str(HERE / "run.py"), "--case", case, "--raw-dir", str(raw), "--key-file", str(key)]
-        command += ["--allow-unverified"] if allow_unverified else []
-        seed_env = getattr(module_for(case), "SECRET_SEED_ENV", None)
-        if seed_env and not env.get(seed_env):
-            env[seed_env] = str(secrets.randbelow(2**31 - 1) + 1)     # escrowed by run.py next to the key
+    command = [sys.executable, str(HERE / "run.py"), "--case", case, "--raw-dir", str(raw), "--key-file", str(key)]
+    command += ["--allow-unverified"] if allow_unverified else []
+    seed_env = getattr(module_for(case), "SECRET_SEED_ENV", None)
+    if seed_env:
+        from prepare.seeds import resolve_seed
+        try:
+            env[seed_env] = resolve_seed(case, seed_env, key, env)
+        except ValueError as exc:
+            raise Manual(str(exc)) from None
     for _ in range(attempts):
         result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
         if result.returncode == 0:
@@ -220,9 +279,28 @@ def active(case: str) -> bool:
 
 
 def calibration(case: str, run_id: str) -> dict:
-    from agents import run_dir
-    path = run_dir(ROOT / "runs", "oracle", None, case, run_id) / "evaluation.json"
+    path = calibration_dir(case, run_id) / "evaluation.json"
     return json.loads(path.read_text()) if path.is_file() else {}
+
+
+def calibration_dir(case: str, run_id: str) -> Path:
+    from agents import run_dir
+    return run_dir(ROOT / "runs", "oracle", None, case, run_id)
+
+
+def require_calibration(case: str, run_id: str) -> dict:
+    """Isolate case-local metric imports from other calibration workers."""
+    directory = calibration_dir(case, run_id)
+    process = subprocess.run([sys.executable, str(HERE / 'calibration_policy.py'), str(ROOT), case, str(directory)],
+                             capture_output=True, text=True)
+    try:
+        accepted = json.loads(process.stdout)
+    except ValueError:
+        accepted = {'status': 'failed', 'reason': process.stderr.strip()[-500:] or 'invalid validator output'}
+    if process.returncode or accepted.get('status') != 'passed':
+        raise Manual(f"reference calibration failed for {case}/{run_id}: {accepted.get('reason', 'invalid result')}; "
+                     'repair on public dev and calibrate with a new --run-id')
+    return dict(accepted, run_id=run_id)
 
 
 def needs_gpu(case: str, row: dict) -> bool:
@@ -233,8 +311,10 @@ def needs_gpu(case: str, row: dict) -> bool:
 
 
 def calibrate(case: str, row: dict, key: Path, run_id: str, gpus: str | None, nonreference: bool) -> dict:
-    if calibration(case, run_id).get("verdict") == "evaluated":
-        return calibration(case, run_id)
+    existing = calibration(case, run_id)
+    if existing:
+        require_calibration(case, run_id)
+        return existing
     command = [sys.executable, str(ROOT / "tools/abench.py"), "calibrate", case, "--hidden-key-file", str(key), "--run-id", run_id]
     if needs_gpu(case, row):
         if not gpus:
@@ -244,36 +324,36 @@ def calibrate(case: str, row: dict, key: Path, run_id: str, gpus: str | None, no
     result = calibration(case, run_id)
     if result.get("verdict") != "evaluated":
         raise Manual(f"calibration verdict {result.get('verdict') or 'missing'}: see runs/oracle/.../{case}/{run_id}")
+    require_calibration(case, run_id)
     return result
 
 
-def activate(case: str) -> str:
+def activate(case: str, run_id: str = 'ojcal-prepare') -> str:
     from prepare.artifacts import Publication
     with Publication(ROOT, case) as publication:
-        return _activate(case, publication)
+        return _activate(case, publication, run_id)
 
 
-def _activate(case, publication):
+def _activate(case, publication, run_id):
     lock_path = ROOT / "cases" / case / "case" / "data_lock.yaml"
     lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
-    if lock.get("activation") == "active":
-        return "already active"
     with (ROOT / "verify.csv").open(newline="") as f:
         registry = {r["case_id"]: r for r in csv.DictReader(f)}
     if registry.get(case, {}).get("baseline_tuned") == "pending":
         raise Manual("baseline not tuned yet (verify.csv baseline_tuned: pending); see next_step there")
     if lock.get("synthetic"):
         raise Manual("data is synthetic")
+    accepted = require_calibration(case, run_id)
+    if lock.get('activation') == 'active' and lock.get('calibration') == accepted:
+        return 'already active'
+    lock['calibration'] = accepted
     lock["activation"] = "active"
-    header = "# written by tools/prepare/run.py; do not edit by hand\n" if case != "IC-SPD-001" else ""
     from prepare.artifacts import atomic_text
     staged = publication.staging / 'data_lock.yaml'
-    atomic_text(staged, header + yaml.safe_dump(lock, allow_unicode=True, sort_keys=False), 0o644)
-    def generate():
-        subprocess.run([sys.executable, str(ROOT / "tools/build_standard_cases.py"), "--case", case], cwd=ROOT,
-                       check=True, stdout=subprocess.DEVNULL)
-    publication.publish([(lock_path, staged), (lock_path.parent / 'oj.yaml', None)],
-                        before_commit=generate, last=(lock_path,))
+    atomic_text(staged, "# written by tools/prepare/run.py; do not edit by hand\n"
+                + yaml.safe_dump(lock, allow_unicode=True, sort_keys=False), 0o644)
+    # Only the lock: readers overlay it on the tracked oj.yaml (catalog.effective_oj), which stays the spec's.
+    publication.publish([(lock_path, staged)], last=(lock_path,))
     return "activated"
 
 
@@ -328,21 +408,19 @@ def prepare(rows: list[dict], raw_root: Path, key: Path, steps=STEPS, gpus: str 
     def judge_and_activate(case, record):
         row = by_id[case]
         if "calibrate" in steps:
-            if active(case):                          # calibrated before it was activated
-                record["steps"]["calibrate"] = "already active"
-            elif names and needs_gpu(case, row):
+            if names and needs_gpu(case, row):
                 gpu = devices.get()                   # one GPU case per GPU at a time
                 try:
                     result = calibrate(case, row, key, run_id, gpu, nonreference)
                 finally:
                     devices.put(gpu)
-                record["steps"]["calibrate"] = {"verdict": result.get("verdict"), "run_id": run_id, "gpu": gpu}
+                record["steps"]["calibrate"] = {"verdict": result.get("verdict"), 'reference_calibration': 'passed', "run_id": run_id, "gpu": gpu}
             else:
                 result = calibrate(case, row, key, run_id, None, nonreference)
-                record["steps"]["calibrate"] = {"verdict": result.get("verdict"), "run_id": run_id}
+                record["steps"]["calibrate"] = {"verdict": result.get("verdict"), 'reference_calibration': 'passed', "run_id": run_id}
             log(f"{case} calibrate: {record['steps']['calibrate']}")
         if "activate" in steps:
-            record["steps"]["activate"] = activate(case)
+            record["steps"]["activate"] = activate(case, run_id)
             log(f"{case} activate: {record['steps']['activate']}")
 
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
@@ -353,7 +431,7 @@ def prepare(rows: list[dict], raw_root: Path, key: Path, steps=STEPS, gpus: str 
         with ThreadPoolExecutor(max_workers=1) as cpu_pool, \
                 ThreadPoolExecutor(max_workers=max(1, len(names))) as gpu_pool:
             def choose_pool(case, record):
-                use_gpu = ("calibrate" in steps and names and not active(case)
+                use_gpu = ("calibrate" in steps and names
                            and needs_gpu(case, by_id[case]))
                 return gpu_pool if use_gpu else cpu_pool
             pending = []

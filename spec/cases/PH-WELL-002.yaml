@@ -122,9 +122,10 @@ oj:
     code_audit: "the operator checks the 10% limit on system-specific parameters and that nothing in the checkpoint is a table of trajectories"
 
 environment:
-  profile: gpu-torch-hf
-  version: 1.0.0
+  profile: abench
+  version: 1.1.0
 resources:
+  pids: 2048
   budget_tier: budget
   hardware:
     reference: RTX 4090 24GB

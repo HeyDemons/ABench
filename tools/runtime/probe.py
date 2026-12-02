@@ -5,7 +5,6 @@ from pathlib import Path
 import statistics
 import subprocess
 import tempfile
-import time
 import uuid
 from containers import Docker
 

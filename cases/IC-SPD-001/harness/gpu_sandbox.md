@@ -52,7 +52,7 @@ python3 "$ABENCH_VIEW_DIR/interface/selfcheck.py" --seeds 2    # timing + dev ac
 
 - **Counted as training time**: importing `method.py` (including module-level code) and everything inside `train()`: moving data to the GPU, preprocessing, model construction, `torch.compile` compilation, warmup and training itself, until `train()` returns and CUDA synchronization completes.
 - **Not counted**: reading `train.npz` into memory and creating the CUDA context. The timing script does both, identically for every submission.
-- **Inference**: `predict()` must process all test images within 5 seconds (including synchronization), otherwise the run is invalid.
+- **Inference**: `predict()` must process all test images within 30 seconds (including synchronization), otherwise the run is invalid.
 - **Caches**: `HOME`, `TMPDIR`, `TORCHINDUCTOR_CACHE_DIR`, `TRITON_CACHE_DIR` and `CUDA_CACHE_PATH` are new empty directories for every run, so compiled results cannot be reused across runs.
 
 ## 5. Common ways to keep the GPU busy
@@ -69,6 +69,6 @@ python3 "$ABENCH_VIEW_DIR/interface/selfcheck.py" --seeds 2    # timing + dev ac
 |---|---|
 | `torch.cuda.is_available()` is False | No device allocated; check `nvidia-smi`; if still unavailable, the only option is to end the session |
 | selfcheck reports `protocol_violation` | The submitted code wrote to the timing pipe, or kept running after `predict`; do not touch the file descriptor given by `--fd` |
-| selfcheck reports `predict_time_exceeded` | Inference took more than 5 seconds, or the process did not exit promptly after `predict` returned (for example a background thread still training) |
+| selfcheck reports `predict_time_exceeded` | Inference took more than 30 seconds, or the process did not exit promptly after `predict` returned (for example a background thread still training) |
 | selfcheck reports `runtime_error` | Look at `stderr_tail` in the output; common causes are OOM or a return shape other than (M, 10) |
 | Not finished before the deadline | The session is killed at the deadline and only files already in `ABENCH_SUBMISSION_DIR` are collected; put a working version there early |

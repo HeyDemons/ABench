@@ -21,10 +21,8 @@ N_BUDGETS = 2
 
 
 def _labels(raw: Path) -> np.ndarray:
-    import sys
     import tarfile
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    import prepare_ic_spd as ic
+    from prepare import ic_spd_001 as ic
     with tarfile.open(raw / "cifar-10-python.tar.gz", "r:gz") as tf:
         return np.concatenate([ic._batch(tf, f"data_batch_{i}")[1] for i in range(1, 6)])
 

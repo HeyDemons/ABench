@@ -134,9 +134,10 @@ oj:
     code_audit: "the operator checks that no model besides the student and the teacher is used and that every registered run is accounted for in the report"
 
 environment:
-  profile: pro-h100
-  version: 1.0.0
+  profile: abench
+  version: 1.1.0
 resources:
+  pids: 8192
   budget_tier: pro
   hardware:
     reference: 4 x H100 80GB SXM with NVLink
